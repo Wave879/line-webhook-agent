@@ -68,7 +68,8 @@ async function withMcp(task) {
       const value = JSON.parse(response.content[0].text);
       if (response.isError) {
         const error = new Error(name + ': ' + (value.code ?? 'tool error'));
-        error.sendStatus = value.details?.status ?? value.status;
+        error.sendStatus = value.details?.status ?? value.status ??
+          (name === 'send_message_auto' && value.operationMayHaveCompleted === false ? 'NOT_SENT' : undefined);
         throw error;
       }
       return { value, content: response.content };

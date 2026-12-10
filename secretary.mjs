@@ -398,7 +398,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       case 'set-policy': {
         if (!roles.includes(data.role) || !['connectorRead','connectorWrite','media'].every(key=>typeof data[key]==='boolean')) bad('นโยบายห้องไม่ถูกต้อง');
         const existing=agent.getPolicy(room.account,room.chat);
-        if (data.role==='auto'&&(!agent.allowSend||existing.mode!=='auto')) restricted('ให้เปิดโหมดส่งที่หน้า Agent ก่อน');
+        if (data.role==='auto'&&(!agent.canSend(room.account,room.chat)||existing.mode!=='auto')) restricted('ให้เปิดโหมดส่งที่หน้า Agent ก่อน');
         return save(room,'policy',{id:'room',role:data.role,connectorRead:data.connectorRead,
           connectorWrite:data.connectorWrite,media:data.media},'role-changed');
       }

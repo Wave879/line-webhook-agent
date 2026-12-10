@@ -119,10 +119,11 @@ function mockPayload(sample) {
 export function createWebhookServer({
   secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
   parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions, driveOptions, workspacePublicUrl,
-  preview = false, desktopSince = 0,
+  preview = false, desktopSince = 0, agentSendScope,
 } = {}) {
   if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
   if (!Number.isSafeInteger(desktopSince)||desktopSince<0) throw new Error('LINE_DESKTOP_RECEIVE_AFTER must be an epoch millisecond timestamp');
+  if (agentSendScope&&!validRoom(agentSendScope.account,agentSendScope.chat)) throw new Error('Invalid LINE_AGENT_SEND_ROOM');
   const mock = mode === 'mock';
   const profileOnly = mode === 'line-profile';
   if (!mock && (!secret || !accessToken)) {
@@ -156,7 +157,7 @@ export function createWebhookServer({
   const pending = new Set();
   const processed = new Map();
   const senderNames = createSenderNames(mock && desktopSecret ? sendersFile : undefined);
-  const inbox = mock ? createInbox(inboxFile, desktopSecret ? { allowSend: agentAllowSend, now: agentNow,
+  const inbox = mock ? createInbox(inboxFile, desktopSecret ? { allowSend: agentAllowSend, now: agentNow, sendScope:agentSendScope,
     secretaryOptions: { now:agentNow,nameFor:row=>senderNames.display(row).sender?.name,...secretaryOptions },
   } : undefined) : null;
   const imageCache = new Map();
@@ -344,7 +345,7 @@ export function createWebhookServer({
         if (!room) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
         const account=room.account,chat=room.chatRef;
         const scoped={account,chat,kind:room.kind};
-        if (method==='GET') return json(response,200,{providers:providers.available,allowSend:agent.allowSend,
+        if (method==='GET') return json(response,200,{providers:providers.available,allowSend:agent.canSend(account,chat),
           policy:agent.getPolicy(account,chat),secretaryPolicy:secretary.policy(scoped),work:secretary.settings(scoped),
           background:agent.background(account,chat),documents:agent.documents(account,chat),driveConfigured:drive.configured,
           publicBoard:secretary.publicBoard(scoped)});
@@ -392,7 +393,7 @@ export function createWebhookServer({
         if (!room) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
         const scoped={account:room.account,chat:room.chatRef,kind:room.kind};
         if (method==='GET') return json(response,200,{...secretary.snapshot(scoped),
-          agentPolicy:agent.getPolicy(room.account,room.chatRef),sendEnabled:agent.allowSend,watched:room.enabled});
+          agentPolicy:agent.getPolicy(room.account,room.chatRef),sendEnabled:agent.canSend(room.account,room.chatRef),watched:room.enabled});
         const result = await secretary.handle(scoped,data,agent);
         if (data.action==='agent-draft') agentWorker.wake();
         return json(response,200,result);
@@ -415,7 +416,7 @@ export function createWebhookServer({
         const filters = new URLSearchParams(url.split('?')[1]);
         const account = filters.get('account'), chat = filters.get('chat');
         if ((account || chat) && !findRoom(account,chat)) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
-        return json(response,200,{ providers: providers.available, allowSend: agent.allowSend,
+        return json(response,200,{ providers: providers.available, allowSend: account&&chat?agent.canSend(account,chat):agent.allowSend,
           health: { ...agentWorker.health(), senderHeartbeat }, status: agent.status(), ...(account && chat ? {
             policy: agent.getPolicy(account,chat), jobs: agent.jobs(account,chat), documents: agent.documents(account,chat),
           } : {}) });
@@ -667,6 +668,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const mode = process.env.MODE ?? 'mock';
   const port = Number(process.env.PORT ?? (mode === 'line-profile' ? 3035 : 3000));
   const host = mode === 'mock' ? '127.0.0.1' : process.env.HOST ?? '127.0.0.1';
+  const allowSend=process.env.LINE_AGENT_ALLOW_SEND==='1';
+  const agentSendScope=process.env.LINE_AGENT_SEND_ROOM?JSON.parse(process.env.LINE_AGENT_SEND_ROOM):null;
+  if(allowSend&&!agentSendScope) throw Error('LINE_AGENT_SEND_ROOM is required when enabling the desktop sender');
   const server = createWebhookServer({
     mode,
     secret: process.env.LINE_CHANNEL_SECRET,
@@ -676,7 +680,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     sendersFile: process.env.LINE_DESKTOP_SENDERS_FILE,
     inboxFile: process.env.LINE_DESKTOP_INBOX_FILE,
     profileGroupId: process.env.LINE_PROFILE_GROUP_ID,
-    agentAllowSend: process.env.LINE_AGENT_ALLOW_SEND === '1',
+    agentAllowSend: allowSend,agentSendScope,
     workspacePublicUrl: process.env.WORKSPACE_PUBLIC_URL,
     desktopSince: Number(process.env.LINE_DESKTOP_RECEIVE_AFTER ?? 0),
     onEvent: mode === 'line-profile' ? record => {

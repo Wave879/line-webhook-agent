@@ -30,6 +30,8 @@
 
 เมื่อต้องการเริ่มชุดใหม่จากข้อความใหม่เท่านั้น ให้ชี้ `-DataDir` ไปยังโฟลเดอร์ใหม่แล้วใช้ `-NewMessagesOnly` ตัวเลือกนี้ปิดตัวอ่านย้อนหลังและเก็บเวลาเริ่มรับไว้ใน `line-live-since.txt` เพื่อให้การรีสตาร์ตใช้เวลาเริ่มเดิม
 
+ก่อนใช้ `-EnableSender` ตั้ง `LINE_AGENT_SEND_ROOM` เป็น JSON `{ "account": "<verified account reference>", "chat": "<verified chat reference>" }` ของห้องเดียวที่อนุญาต และระบุ `-CuaDriver` หรือตั้ง `LINE_MCP_CUA_DRIVER` ห้องอื่นยังเก็บ Log และทำร่างได้ตามสิทธิ์ของห้อง
+
 ## เชื่อม OpenBot ในโหมดร่าง
 
 1. ใน OpenBot เปิด **Permissions → Local scripts** สำหรับ Agent ที่จะใช้ แล้วตรวจด้วย CLI จากบัญชี Windows เดียวกัน

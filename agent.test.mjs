@@ -125,7 +125,7 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
   let base;
   async function start(allowSend) {
     server=createWebhookServer({ desktopSecret:secret, roomsFile:join(work,'rooms.json'),inboxFile:join(work,'inbox.sqlite'),
-      agentAllowSend:allowSend, agentProviders:providers,agentNow:()=>now });
+      agentAllowSend:allowSend, agentSendScope:{account,chat:group.chat}, agentProviders:providers,agentNow:()=>now });
     base=await listen(server);
   }
   const call=(path,body,options)=>endpoint(base,path,body,options);
@@ -233,6 +233,12 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
 
     assert.equal((await policy(group,'auto','n8n')).status,200);
     assert.equal((await policy(direct,'auto','demo')).status,400);
+    assert.equal((await policy(direct,'auto','n8n')).status,400);
+    assert.equal((await read(direct)).allowSend,false);
+    assert.equal((await policy(direct,'draft','n8n')).status,200);
+    await push(direct,70,'@Ai+m ห้องอื่นต้องไม่มีสิทธิ์ส่ง');
+    const otherDraft=await jobStatus(direct,70,'draft');
+    assert.equal((await configure(direct,{action:'approve',id:otherDraft.id})).status,409);
     await push(group,17,'@Ai+m test output');
     await jobStatus(group,17,'reply_queued');
     const outbound = (await signed('/api/agent/outbox',{action:'claim'})).data.job;

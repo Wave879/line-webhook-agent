@@ -14,7 +14,8 @@ const outputSummary = job => ({
   createdAt: job.createdAt, updatedAt: job.updatedAt,
 });
 
-export function createAgentStore(db, { now = Date.now, allowSend = false } = {}) {
+export function createAgentStore(db, { now = Date.now, allowSend = false, sendScope } = {}) {
+  const canSend=(account,chat)=>allowSend&&(!sendScope||(account===sendScope.account&&chat===sendScope.chat));
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_policies (
       room TEXT PRIMARY KEY, mode TEXT NOT NULL, provider TEXT NOT NULL, trigger TEXT NOT NULL,
@@ -84,11 +85,11 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
   }
 
   return {
-    allowSend,
+    allowSend,canSend,
     getPolicy(account, chat) { return policyFor(scope(account,chat)); },
     configure(account, chat, change) {
       if (!validRoom(account,chat) || !['off','draft','auto'].includes(change.mode) ||
-          !['command','all'].includes(change.trigger) || (change.mode === 'auto' && (!allowSend || change.provider === 'demo'))) {
+          !['command','all'].includes(change.trigger) || (change.mode === 'auto' && (!canSend(account,chat) || change.provider === 'demo'))) {
         throw new Error('invalid-policy');
       }
       const key = scope(account,chat);
@@ -196,7 +197,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
         const active = byId.get(job.id);
         const policy = policyFor(job.room);
         if (active?.status !== 'processing' || active.claimToken !== job.claimToken || policy.version !== job.version) return false;
-        const target = policy.mode === 'auto' && allowSend && !job.forceDraft && job.provider !== 'demo' ? 'reply_queued' : 'draft';
+        const target = policy.mode === 'auto' && canSend(job.account,job.chat) && !job.forceDraft && job.provider !== 'demo' ? 'reply_queued' : 'draft';
         query(`UPDATE agent_jobs SET status=?,answer=?,citations=?,tools=?,error=NULL,claimToken=NULL,leaseUntil=NULL,
           updatedAt=?,readyAt=? WHERE id=?`)
           .run(target,result.answer,JSON.stringify(result.citations),JSON.stringify(result.tools),now(),now(),job.id);
@@ -213,7 +214,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
         .run(canRetry ? 'queued' : 'failed',code,time,time+(canRetry ? 2000*job.attempts : 0),job.id,job.claimToken);
     },
     approve(id,account,chat) {
-      if (!allowSend) return false;
+      if (!canSend(account,chat)) return false;
       const key = scope(account,chat);
       const policy = policyFor(key);
       if (policy.mode === 'off') return false;
@@ -231,6 +232,10 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
             AND (earlier.eventTime,earlier.seq)<(j.eventTime,j.seq) AND earlier.status IN ('reply_queued','sending','send_unknown'))
           ORDER BY j.eventTime,j.seq LIMIT 1`).get();
         if (!next) return null;
+        if (!canSend(next.account,next.chat)) {
+          query("UPDATE agent_jobs SET status='cancelled',error='send-room-not-authorized',updatedAt=? WHERE id=?").run(now(),next.id);
+          return null;
+        }
         if (!isWatched(next.account,next.chat,next.roomName,next.kind)) {
           query("UPDATE agent_jobs SET status='cancelled',error='room-no-longer-watched',updatedAt=? WHERE id=?").run(now(),next.id);
           return null;

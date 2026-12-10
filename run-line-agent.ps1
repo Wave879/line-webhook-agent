@@ -21,6 +21,12 @@ if ($CuaDriver) { $env:LINE_MCP_CUA_DRIVER = (Resolve-Path -LiteralPath $CuaDriv
 if ($EnableSender -and (-not $env:LINE_MCP_CUA_DRIVER -or -not (Test-Path -LiteralPath $env:LINE_MCP_CUA_DRIVER -PathType Leaf))) {
   throw 'EnableSender requires an existing CUA driver.'
 }
+if ($EnableSender) {
+  $scope = $env:LINE_AGENT_SEND_ROOM | ConvertFrom-Json
+  if ($scope.account -cnotmatch '^sender:[a-f0-9]{24}$' -or $scope.chat -cnotmatch '^chat:[a-f0-9]{24}$') {
+    throw 'EnableSender requires LINE_AGENT_SEND_ROOM with one verified account and chat.'
+  }
+}
 if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid port.' }
 if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) { throw "Port $Port is already in use." }
 $data = (New-Item -ItemType Directory -Force -Path $DataDir).FullName
