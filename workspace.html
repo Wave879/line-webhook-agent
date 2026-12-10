@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LINE Workspace</title>
+<link rel="stylesheet" href="/workspace.css">
+<a class="skip" href="#main">ไปยังเนื้อหา</a>
+<div class="shell">
+  <aside class="rail">
+    <a class="brand" href="/workspace"><span class="brand-mark" aria-hidden="true">L</span><strong>LINE<span> Workspace</span></strong></a>
+    <nav aria-label="เมนูหลัก">
+      <a class="current" href="#main" aria-current="page"><span aria-hidden="true">▦</span>ภาพรวม</a>
+      <a href="#tasks"><span aria-hidden="true">☷</span>งาน</a>
+      <a href="#schedule"><span aria-hidden="true">▣</span>ปฏิทิน</a>
+      <a href="/agent" data-room-link="/agent"><span aria-hidden="true">◈</span>คิว Agent</a>
+      <a href="/agent/settings" data-room-link="/agent/settings"><span aria-hidden="true">⚙</span>ตั้งค่า Agent</a>
+    </nav>
+    <a class="log-link" href="/">เปิด Webhook Log <span aria-hidden="true">↗</span></a>
+  </aside>
+  <main id="main">
+    <header class="top"><div><h1>ภาพรวมห้อง</h1><p id="today"></p></div>
+      <label for="room">ห้อง LINE<select id="room" disabled></select></label>
+    </header>
+    <div id="notice" role="status" aria-live="polite">กำลังโหลดข้อมูล…</div>
+    <div id="dashboard" hidden>
+      <section class="room-banner" aria-labelledby="room-title">
+        <div><p class="room-kind" id="room-kind"></p><h2 id="room-title"></h2>
+          <p id="room-status"></p><div class="actions"><button class="primary" id="new-task"><span aria-hidden="true">+</span> เพิ่มงาน</button>
+          <a class="secondary" href="/agent/settings" data-room-link="/agent/settings">ตั้งค่าห้อง <span aria-hidden="true">↗</span></a></div>
+        </div>
+        <dl class="health"><div><dt>Watch</dt><dd id="watch"></dd></div><div><dt>โหมด Agent</dt><dd id="agent-mode"></dd></div></dl>
+      </section>
+      <dl class="metrics" aria-label="สถิติงาน">
+        <div class="metric all"><dt>งานทั้งหมด</dt><dd id="metric-total">0</dd></div>
+        <div class="metric active"><dt>ยังไม่เสร็จ</dt><dd id="metric-active">0</dd></div>
+        <div class="metric late"><dt>เกินกำหนด</dt><dd id="metric-late">0</dd></div>
+        <div class="metric done"><dt>เสร็จแล้ว</dt><dd id="metric-done">0</dd></div>
+      </dl>
+      <div class="layout">
+        <section class="panel" id="tasks">
+          <header class="section-head"><div><h2>งานในห้อง</h2><p>เรียงตามกำหนดส่ง</p></div>
+            <label class="filter-label">สถานะงาน<select id="task-filter"><option value="active">ยังไม่เสร็จ</option><option value="all">ทุกสถานะ</option><option value="done">เสร็จแล้ว</option><option value="late">เกินกำหนด</option></select></label>
+          </header>
+          <ul id="task-list" class="ledger"></ul>
+        </section>
+        <section class="panel" id="schedule">
+          <header class="section-head"><div><h2>ปฏิทินกำหนดส่ง</h2><p>เวลาไทย · Asia/Bangkok</p></div></header>
+          <div class="calendar-nav"><button id="prev-month" aria-label="เดือนก่อนหน้า">‹</button><strong id="month" aria-live="polite"></strong><button id="next-month" aria-label="เดือนถัดไป">›</button></div>
+          <div class="weekdays" aria-hidden="true"><span>จ.</span><span>อ.</span><span>พ.</span><span>พฤ.</span><span>ศ.</span><span>ส.</span><span>อา.</span></div>
+          <div class="calendar" id="calendar" aria-label="เลือกวัน"></div>
+          <div class="agenda"><h3 id="agenda-date"></h3><ul id="agenda-list" class="ledger"></ul></div>
+        </section>
+        <section class="panel activity" id="agent-activity"><header class="section-head"><div><h2>กิจกรรม Agent</h2><p>คำตอบและสถานะล่าสุดของห้องนี้</p></div>
+          <a href="/agent" data-room-link="/agent">เปิดคิว Agent <span aria-hidden="true">↗</span></a></header><ul id="job-list" class="ledger"></ul></section>
+      </div>
+    </div>
+  </main>
+</div>
+<dialog id="task-dialog" aria-labelledby="task-title">
+  <form id="task-form"><h2 id="task-title">เพิ่มงาน</h2><p id="task-room"></p>
+    <label>ชื่องาน<input name="title" maxlength="140" required autofocus></label>
+    <label>ผู้รับผิดชอบ<input name="owner" maxlength="120"></label>
+    <label>กำหนดส่ง (เวลาไทย)<input name="due" type="datetime-local"></label>
+    <p id="task-feedback" role="status" aria-live="polite"></p>
+    <div class="actions"><button class="primary">เพิ่มงาน</button><button class="cancel" type="button" id="cancel-task">ยกเลิก</button></div>
+  </form>
+</dialog>
+<script type="module" src="/workspace.js"></script>
+</html>

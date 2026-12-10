@@ -56,11 +56,24 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
       await post('/api/agent',{...room,action:'add-document',title:'คู่มือทดสอบ '+room.name,
         body:index?'แชตส่วนตัวใช้รหัส DM-02':'รายงานโครงการใช้รหัส ABC-01'});
     }
+    if(simulateIntegrations) {
+      const [group,direct]=rooms;
+      const hour=3_600_000;
+      const now=Date.now();
+      await post('/api/secretary',{...group,action:'task',title:'สรุปความคืบหน้าโครงการ',owner:'ทีมโครงการ',dueAt:now+hour});
+      await post('/api/secretary',{...group,action:'task',title:'ตรวจรายการเอกสารก่อนส่ง',owner:'ปริม',dueAt:now-hour});
+      await post('/api/secretary',{...group,action:'task',title:'เตรียมวาระสำหรับประชุมทีม',owner:'นที',dueAt:now+26*hour});
+      const finished=await post('/api/secretary',{...group,action:'task',title:'รวบรวมข้อมูลรอบแรก',owner:'ปริม',dueAt:now-hour});
+      await post('/api/secretary',{...group,action:'update-task',id:finished.id,status:'done'});
+      await post('/api/secretary',{...group,action:'meeting',title:'คุยความคืบหน้ากับทีม',start:now+2*hour,end:now+3*hour});
+      await post('/api/secretary',{...direct,action:'task',title:'เตรียมหัวข้อคุยครั้งถัดไป',owner:'บัญชีตัวอย่าง',dueAt:now+24*hour});
+      await post('/api/secretary',{...group,action:'agent-draft',eventId:'message:'+('1'.padStart(24,'0')),tone:'internal'});
+    }
     return {server,base,rooms};
   }catch(error){server.close();throw error;}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const {base}=await startSecretaryPreview(Number(process.env.SECRETARY_PREVIEW_PORT ?? 3036),{simulateIntegrations:true});
-  console.log('เลขา LINE · ข้อมูลจำลองในหน่วยความจำ · '+base+'/secretary');
+  console.log('LINE Workspace · ข้อมูลจำลองในหน่วยความจำ · '+base+'/workspace');
 }

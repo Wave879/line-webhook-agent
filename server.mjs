@@ -136,7 +136,7 @@ export function createWebhookServer({
   const pageNav = current => '<nav class="page-nav" aria-label="หน้าหลัก">' +
     '<a href="/"' + (current === '/' ? ' aria-current="page"' : '') + '>หน้า Log</a>' +
     '<a href="/chats"' + (current === '/chats' ? ' aria-current="page"' : '') + '>ตรวจแชตและกลุ่ม</a>' +
-    '<a href="/agent">คิว Agent</a><a href="/secretary">เลขา</a><a href="/agent/settings">ตั้งค่า Agent</a></nav>';
+    '<a href="/agent">คิว Agent</a><a href="/secretary">เลขา</a><a href="/agent/settings">ตั้งค่า Agent</a><a href="/workspace">Workspace</a></nav>';
   const simulatorPage = demoPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '');
   const homePage = desktopPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '')
     .replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/, pageNav('/')) ?? simulatorPage;
@@ -163,6 +163,9 @@ export function createWebhookServer({
   const settingsAssets = secretary ? new Map([
     ['/agent/settings',['text/html',readFileSync(new URL('./agent-settings.html',import.meta.url),'utf8')]],
     ['/agent-settings.js',['text/javascript',readFileSync(new URL('./agent-settings.js',import.meta.url),'utf8')]],
+    ['/workspace',['text/html',readFileSync(new URL('./workspace.html',import.meta.url),'utf8')]],
+    ['/workspace.css',['text/css',readFileSync(new URL('./workspace.css',import.meta.url),'utf8')]],
+    ['/workspace.js',['text/javascript',readFileSync(new URL('./workspace.js',import.meta.url),'utf8')]],
   ]) : null;
   let senderHeartbeat = null;
   const findRoom = (account,chat) => validRoom(account,chat)
@@ -282,6 +285,10 @@ export function createWebhookServer({
       }
       if (method === 'GET' && url === '/health') return json(response, 200, { ok: true, mode });
       const path = url.split('?')[0];
+      if (settingsAssets&&method==='GET'&&path==='/favicon.ico') {
+        response.writeHead(204);
+        return response.end();
+      }
       if (method==='GET'&&settingsAssets?.has(path)) {
         const [type,body]=settingsAssets.get(path);
         response.writeHead(200,{'content-type':type+'; charset=utf-8','cache-control':'no-store',

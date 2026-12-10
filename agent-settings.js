@@ -184,6 +184,7 @@ roomPicker.onchange=()=>{
   history.replaceState(null,'','/agent/settings?'+query+location.hash);
   element('queue-link').href='/agent?'+query;
   element('secretary-link').href='/secretary?'+query;
+  element('workspace-link').href='/workspace?'+query;
   void run(async()=>{
     state=await json('/api/agent/settings?'+query);
     render();
