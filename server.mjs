@@ -171,7 +171,7 @@ export function createWebhookServer({
     ()=>publishedBoards().map(({id,title})=>({id,title})),
     id=>{
       const board=publishedBoards().find(row=>row.id===id);
-      return board?{id:board.id,title:board.title,tasks:secretary.publicTasks(board.room)}:null;
+      return board?{id:board.id,title:board.title,tasks:secretary.publicTasks(board.room),meetings:secretary.publicMeetings(board.room)}:null;
     },
   ):null;
   const drive = secretary ? createGoogleDrive(driveOptions) : null;

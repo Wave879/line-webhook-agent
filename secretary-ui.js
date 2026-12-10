@@ -8,7 +8,7 @@ let state;
 let generation=0;
 let busy=false;
 let editingTask=null;
-let publicTaskId;
+let publicItem;
 
 function selected() { return rooms.get(getEl('room').value); }
 function element(tag,value='') { return Object.assign(document.createElement(tag),{textContent:value}); }
@@ -62,28 +62,35 @@ function render(data) {
   };
   list('awaiting',data.inbox.awaiting,renderInbox,'ไม่มีเรื่องรอตอบ');
   list('triage',data.inbox.entries.slice(0,35),renderInbox,'ไม่มีข้อความที่ต้องคัดใหม่');
-  const publicLabels=new Map(data.publicLabels.map(row=>[row.id,row.title]));
+  const publicLabels=new Map(data.publicLabels.map(row=>[row.id,row]));
+  const meetingLabels=new Map(data.publicMeetingLabels.map(row=>[row.id,row]));
+  function publicationActions(li,kind,id,published){
+    if(published) {
+      li.append(element('small',(data.publicBoard?.enabled?'แสดงใน CEO FLOW · ':'รอเปิดหน้าเช็กงาน · ')+published.title));
+      addAction(li,'ซ่อนจาก CEO FLOW','unpublish-'+kind,{id});
+    }
+    const publish=element('button',published?'แก้ชื่อที่เผยแพร่':'เลือกเผยแพร่ใน CEO FLOW');
+    publish.type='button';
+    publish.onclick=()=>{
+      publicItem={kind,id};
+      const form=getEl('publish-task-form');
+      for(const key of ['title','assigner','assignee']) form.elements[key].value=published?.[key]??'';
+      getEl('publish-task-people').hidden=kind==='meeting';
+      display('publish-task-heading',kind==='meeting'?'เผยแพร่นัดหมายใน CEO FLOW':'เผยแพร่งานใน CEO FLOW');
+      display('publish-task-feedback','');
+      getEl('publish-task-dialog').showModal();
+    };
+    li.append(publish);
+  }
   list('tasks',data.tasks,task=>{
-    const note=[task.title,taskStatus[task.status],task.owner,task.dueAt?displayTime(task.dueAt):null].filter(Boolean).join(' · ');
+    const note=[task.title,taskStatus[task.status],'ผู้มอบหมาย '+(task.assigner||'ยังไม่ทราบ'),
+      'ผู้รับผิดชอบ '+(task.owner||'ยังไม่ระบุ'),task.dueAt?displayTime(task.dueAt):null].filter(Boolean).join(' · ');
     const li=element('li',note);
     const edit=element('button','แก้ไขงาน');
     edit.type='button'; edit.onclick=()=>beginTaskEdit(task); li.append(edit);
     if(task.status!=='waiting'&&task.status!=='done')addAction(li,'รอข้อมูล','update-task',{id:task.id,status:'waiting'});
     addAction(li,task.status==='done'?'เปิดอีกครั้ง':'เสร็จแล้ว','update-task',{id:task.id,status:task.status==='done'?'open':'done'});
-    const published=publicLabels.get(task.id);
-    if(published) {
-      li.append(element('small',(data.publicBoard?.enabled?'แสดงใน CEO FLOW · ':'รอเปิดหน้าเช็กงาน · ')+published));
-      addAction(li,'ซ่อนจาก CEO FLOW','unpublish-task',{id:task.id});
-    }
-    const publish=element('button',published?'แก้ชื่อที่เผยแพร่':'เลือกเผยแพร่ใน CEO FLOW');
-    publish.type='button';
-    publish.onclick=()=>{
-      publicTaskId=task.id;
-      getEl('publish-task-form').elements.title.value=published??'';
-      display('publish-task-feedback','');
-      getEl('publish-task-dialog').showModal();
-    };
-    li.append(publish);
+    publicationActions(li,'task',task.id,publicLabels.get(task.id));
     return li;
   });
   setOptions('reminder-task',data.tasks.filter(task=>task.status!=='done'),task=>task.title,task=>task.id,'ไม่ผูกกับงาน');
@@ -99,6 +106,7 @@ function render(data) {
     const li=element('li',row.title+' · '+displayTime(row.start)+'–'+displayTime(row.end)+' · '+row.state);
     if(row.state==='draft'&&row.attendees&&data.policy.connectorWrite)addAction(li,'เสนอส่งคำเชิญ','propose-write',
       {name:'calendar.invite',input:{meetingId:row.id}});
+    publicationActions(li,'meeting',row.id,meetingLabels.get(row.id));
     return li;
   });
   list('facts',data.facts,row=>{
@@ -154,10 +162,10 @@ getEl('publish-task-form').onsubmit=async event=>{
   event.preventDefault();
   if(busy) return;
   const button=getEl('publish-task-save');
-  const title=event.currentTarget.elements.title.value;
+  const {title,assigner,assignee}=Object.fromEntries(new FormData(event.currentTarget));
   button.disabled=true;
   display('publish-task-feedback','กำลังบันทึก…');
-  await perform(()=>change('publish-task',{id:publicTaskId,title}),()=>getEl('publish-task-dialog').close(),
+  await perform(()=>change('publish-'+publicItem.kind,{id:publicItem.id,title,assigner,assignee}),()=>getEl('publish-task-dialog').close(),
     error=>display('publish-task-feedback',error.message));
   button.disabled=false;
 };
@@ -189,6 +197,7 @@ function beginTaskEdit(task){
   editingTask=task;
   const form=getEl('task-form');
   form.elements.title.value=task.title;
+  form.elements.assigner.value=task.assigner??'';
   form.elements.owner.value=task.owner??'';
   const due=task.dueAt?new Date(task.dueAt):null;
   form.elements.dueAt.value=due?new Date(task.dueAt-due.getTimezoneOffset()*60000).toISOString().slice(0,16):'';
@@ -229,7 +238,7 @@ for(const form of document.querySelectorAll('form[data-action]'))form.addEventLi
     if(action==='tool')return change(action,{name:'crm.lookup',input:{query:data.query}});
     if(action==='propose-write')return change(action,{name:'crm.create',input:data});
     if(action==='task'&&editingTask)return change('update-task',{id:editingTask.id,
-      title:data.title??'',owner:data.owner??'',dueAt:data.dueAt??null});
+      title:data.title??'',assigner:data.assigner??'',owner:data.owner??'',dueAt:data.dueAt??null});
     return change(action,data);
   },result=>{
     if(action==='report'){

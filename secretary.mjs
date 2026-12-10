@@ -41,6 +41,13 @@ const scope = room => JSON.stringify([room.account,room.chat]);
 const labelDate = timestamp => new Date(timestamp).toLocaleString('th-TH',{ timeZone:'Asia/Bangkok',hour12:false });
 const clipped = (value,limit=240) => typeof value==='string' ? value.slice(0,limit) : '';
 
+function commandDate(value) {
+  if(!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value??'')) bad('ใช้รูปแบบวันและเวลา YYYY-MM-DD HH:mm');
+  const timestamp=date(value.replace(' ','T')+'+07:00');
+  if(new Date(timestamp+7*60*minuteMs).toISOString().slice(0,16)!==value.replace(' ','T')) bad('วันนัดหรือกำหนดส่งไม่ถูกต้อง');
+  return timestamp;
+}
+
 export function classifySecretaryEvent(row) {
   const body=row.content?.text ?? '';
   if (row.sender?.own || typeof body!=='string') return 'notice';
@@ -78,7 +85,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     WHERE account=? AND chat=? AND status IN ('failed','send_failed','send_unknown') ORDER BY seq DESC LIMIT 25`);
   const toolsUrl=env.SECRETARY_TOOLS_URL;
   const mediaUrl=env.SECRETARY_MEDIA_URL;
-  const limitByKind={ fact:100, task:500, 'public-task':500, reminder:300, meeting:300, attachment:100, request:300, escalation:300, handled:5000 };
+  const limitByKind={ fact:100, task:500, 'public-task':500, 'public-meeting':300, reminder:300, meeting:300, attachment:100, request:300, escalation:300, handled:5000 };
 
   function item(room,kind,id) {
     if (typeof id!=='string' || id.length>140) return null;
@@ -125,10 +132,17 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     return item(room,'publication','board') ?? null;
   }
   function publicTasks(room) {
-    const labels=new Map(items(room,'public-task').map(row=>[row.id,row.title]));
-    return items(room,'task').filter(task=>labels.has(task.id)).map(task=>({
-      title:labels.get(task.id), dueAt:task.dueAt, status:task.status,
-    }));
+    const labels=new Map(items(room,'public-task').map(row=>[row.id,row]));
+    return items(room,'task').filter(task=>labels.has(task.id)).map(task=>{
+      const label=labels.get(task.id);
+      return {title:label.title,dueAt:task.dueAt,status:task.status,
+        ...(label.assigner?{assigner:label.assigner}:{}),...(label.assignee?{assignee:label.assignee}:{})};
+    });
+  }
+  function publicMeetings(room) {
+    const labels=new Map(items(room,'public-meeting').map(row=>[row.id,row.title]));
+    return items(room,'meeting').filter(meeting=>labels.has(meeting.id)&&meeting.state!=='cancelled')
+      .map(meeting=>({title:labels.get(meeting.id),start:meeting.start,end:meeting.end}));
   }
   function summary(room,from,to) {
     const {rows,truncated}=events(room,from,to);
@@ -274,7 +288,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
         const from=dayStart(row.dueAt);
         return {...row,due,...(due&&row.kind==='report'?{report:summary(room,from,from+dayMs)}:{})};
       }),
-      meetings:items(room,'meeting'),facts:items(room,'fact'),attachments:items(room,'attachment'),
+      meetings:items(room,'meeting'),publicMeetingLabels:items(room,'public-meeting'),facts:items(room,'fact'),attachments:items(room,'attachment'),
       escalations:items(room,'escalation'),requests:items(room,'request'),audit:timeline.all(scope(room)),
       outboundIssues:outboundIssues.all(room.account,room.chat) };
   }
@@ -283,17 +297,49 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     return items(room,'fact').slice(0,20).map(({key,value})=>({key,value}));
   }
 
-  async function answer(room,input) {
+  async function answer(room,input,job) {
     const command=input.trim().replace(/^เลขา\s*/u,'');
+    if (command.startsWith('มอบหมาย ')||command.startsWith('บันทึกนัด ')) {
+      if(job?.forceDraft!==0||policy(room).role==='observe') return 'เปิดสิทธิ์เลขาของห้องและส่งคำสั่งจากข้อความใหม่เพื่อบันทึก';
+      const record=source(room,job.eventId);
+      if(!/^\/ai\s+เลขา\s+/iu.test(record.content?.text?.trim()??'')) return 'ขึ้นต้นข้อความด้วย /ai เลขา เพื่อบันทึก';
+      const [verb,...parts]=command.split(' ');
+      const [title,second,third,...extra]=parts.join(' ').split('|').map(part=>part.trim());
+      if(!title||!second||!third||extra.length) return verb==='มอบหมาย'
+        ? 'ใช้ มอบหมาย ชื่องาน | ผู้รับผิดชอบ | YYYY-MM-DD HH:mm'
+        : 'ใช้ บันทึกนัด ชื่อนัด | วันเวลาเริ่ม | วันเวลาจบ';
+      try {
+        if (verb==='มอบหมาย') {
+          const existing=items(room,'task').find(task=>task.sourceId===job.eventId);
+          const task=existing??await handle(room,{action:'task',eventId:job.eventId,title,owner:second,dueAt:commandDate(third)});
+          return 'บันทึกงาน '+task.title+' · ผู้มอบหมาย '+(task.assigner||'ยังไม่ทราบชื่อ')+' · ผู้รับผิดชอบ '+task.owner+' · ส่ง '+labelDate(task.dueAt);
+        }
+        const existing=items(room,'meeting').find(meeting=>meeting.sourceId===job.eventId);
+        const meeting=existing??await handle(room,{action:'meeting',eventId:job.eventId,title,start:commandDate(second),end:commandDate(third)});
+        if(meeting.conflict) return 'ยังไม่ได้บันทึกนัด เพราะเวลาชนกับ '+meeting.clashes.map(row=>row.title).join(', ');
+        return 'บันทึกนัด '+meeting.title+' · '+labelDate(meeting.start)+' ถึง '+labelDate(meeting.end);
+      } catch(error) {
+        if(error instanceof SecretaryError&&error.status<500) return error.message;
+        throw error;
+      }
+    }
     if (command.startsWith('ค้น CRM ')) {
       const result=await callTool(room,'crm.lookup',{query:command.slice('ค้น CRM '.length)});
       return {answer:result.summary,tools:['crm.lookup']};
     }
     const list=(rows,render,empty)=>(rows.length ? rows.slice(0,12).map(render).join('\n') : empty);
+    const taskLine=row=>row.title+' · ผู้มอบหมาย '+(row.assigner||'ยังไม่ทราบชื่อ')+' · ผู้รับผิดชอบ '+(row.owner||'รอระบุ')+
+      (row.dueAt?' · ส่ง '+labelDate(row.dueAt):' · ยังไม่ระบุกำหนดส่ง');
+    if(command.startsWith('งานของ ')) {
+      const person=command.slice('งานของ '.length).trim().normalize('NFKC').toLowerCase();
+      return list(items(room,'task').filter(row=>row.status!=='done'&&row.owner?.normalize('NFKC').toLowerCase()===person),taskLine,'ไม่พบงานค้างของผู้รับผิดชอบนี้ในห้อง');
+    }
     switch(command) {
       case 'เรื่องรอตอบ': return list(inbox(room).awaiting,row=>row.text||row.type,'ไม่มีเรื่องรอตอบในช่วง 7 วันที่ตรวจ');
-      case 'งานค้าง': return list(items(room,'task').filter(row=>row.status!=='done'),
-        row=>row.title+' · '+(row.owner||'รอระบุผู้รับผิดชอบ')+(row.dueAt?' · '+labelDate(row.dueAt):''),'ไม่มีงานที่เปิดอยู่');
+      case 'งานค้าง': return list(items(room,'task').filter(row=>row.status!=='done'),taskLine,'ไม่มีงานที่เปิดอยู่');
+      case 'งานเกินกำหนด': return list(items(room,'task').filter(row=>row.status!=='done'&&row.dueAt!=null&&row.dueAt<now()),taskLine,'ไม่มีงานเกินกำหนด');
+      case 'นัดหมาย': return list(items(room,'meeting').filter(row=>row.state!=='cancelled'&&row.end>=now()).sort((a,b)=>a.start-b.start),
+        row=>row.title+' · '+labelDate(row.start)+' ถึง '+labelDate(row.end),'ไม่มีนัดหมายที่กำลังจะมาถึง');
       case 'เตือนอะไร': return list(items(room,'reminder').filter(row=>row.state==='scheduled'&&row.dueAt<=now()),
         row=>row.text,'ยังไม่มีเรื่องถึงเวลาเตือน');
       case 'จำอะไร': return list(recall(room),row=>row.key+' = '+row.value,'ยังไม่มีความจำที่บันทึกในห้องนี้');
@@ -320,7 +366,18 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       }
       case 'publish-task': {
         const task=requireItem(room,'task',data.id);
-        return save(room,'public-task',{id:task.id,title:requireText(data.title,140)},'task-published');
+        return save(room,'public-task',{id:task.id,title:requireText(data.title,140),assigner:text(data.assigner,120),
+          assignee:text(data.assignee,120)},'task-published');
+      }
+      case 'publish-meeting': {
+        const meeting=requireItem(room,'meeting',data.id);
+        return save(room,'public-meeting',{id:meeting.id,title:requireText(data.title,140)},'meeting-published');
+      }
+      case 'unpublish-meeting': {
+        requireItem(room,'meeting',data.id);
+        del.run(scope(room),'public-meeting',data.id);
+        log(room,'meeting-unpublished',data.id);
+        return {ok:true};
       }
       case 'unpublish-task': {
         requireItem(room,'task',data.id);
@@ -361,12 +418,13 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
         const body=row?.content?.text ?? '';
         const defaults=settings(room);
         const owner=text(data.owner,120) || clipped(/ผู้รับผิดชอบ\s*[:：]\s*([^\n;]+)/u.exec(body)?.[1],120).trim() || defaults.defaultOwner;
+        const assigner=text(data.assigner,120) || (row?clipped(nameFor(row),120):'');
         const explicitDue=/กำหนดส่ง\s*[:：]\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))/u.exec(body)?.[1];
         const dueAt=date(data.dueAt||explicitDue,true) ?? (defaults.defaultDueDays===null ? null :
           dayStart(now())+(defaults.defaultDueDays+1)*dayMs-60_000);
         const prior=row ? items(room,'task').find(task=>task.sourceId===row.id&&task.title===title) : null;
         if (prior) conflict('มีงานจากข้อความนี้และชื่อเดียวกันแล้ว');
-        const task=save(room,'task',{id:randomUUID(),title,owner,dueAt,sourceId:row?.id??null,status:'open',completedAt:null},'task-created');
+        const task=save(room,'task',{id:randomUUID(),title,assigner,owner,dueAt,sourceId:row?.id??null,status:'open',completedAt:null},'task-created');
         const needs=[owner?'':'ผู้รับผิดชอบ',dueAt?'':'กำหนดส่ง'].filter(Boolean);
         if (needs.length) raise(room,'งานขาดข้อมูล '+needs.join(' และ '),task.id);
         return {...task,needs};
@@ -377,6 +435,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
         if (!['open','waiting','done'].includes(status)) bad('สถานะงานไม่ถูกต้อง');
         const updated=save(room,'task',{...task,status,completedAt:status==='done'?task.completedAt??now():null,
           title:data.title===undefined?task.title:requireText(data.title,140),
+          assigner:data.assigner===undefined?task.assigner:text(data.assigner,120),
           owner:data.owner===undefined?task.owner:text(data.owner,120),
           dueAt:data.dueAt===undefined?task.dueAt:date(data.dueAt,true)},'task-updated');
         if (updated.status==='done') for (const row of items(room,'reminder').filter(item=>item.taskId===task.id&&item.state==='scheduled')) {
@@ -400,12 +459,13 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
         return save(room,'reminder',{...row,dueAt,state:interval?'scheduled':'done'},'reminder-ack');
       }
       case 'meeting': {
+        const sourceId=data.eventId?source(room,data.eventId).id:null;
         const start=date(data.start),end=date(data.end);
         if (end<=start||end-start>dayMs) bad('เวลาจบต้องอยู่หลังเวลาเริ่มและไม่เกินหนึ่งวัน');
         const clashes=overlapping(room,start,end);
         if (clashes.length) return { conflict:true,clashes };
         return save(room,'meeting',{id:randomUUID(),title:requireText(data.title,140),start,end,
-          attendees:text(data.attendees,500),agenda:text(data.agenda,2000),state:'draft'},'meeting-drafted');
+          attendees:text(data.attendees,500),agenda:text(data.agenda,2000),state:'draft',sourceId},'meeting-drafted');
       }
       case 'availability': {
         const start=date(data.start),end=date(data.end);
@@ -489,5 +549,5 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       default: bad('ไม่รองรับคำสั่งเลขานี้');
     }
   }
-  return { snapshot,handle,policy,settings,publicBoard,publicTasks,recall,answer };
+  return { snapshot,handle,policy,settings,publicBoard,publicTasks,publicMeetings,recall,answer };
 }

@@ -47,7 +47,7 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
     }))},true);
     for(const [index,room] of rooms.entries()){
       await post('/rooms',{action:'watch',id:account+'/'+room.chat,enabled:true});
-      await post('/api/agent',{...room,action:'policy',mode:'draft',provider,trigger:'command'});
+      await post('/api/agent',{...room,action:'policy',mode:'draft',provider:index?'demo':provider,trigger:'command'});
       await post('/api/secretary',{...room,action:'set-policy',role:'draft',connectorRead:false,connectorWrite:false,media:false});
       await post('/webhook',{ownSenderRef:account,chatRef:room.chat,chatName:room.name,chatIdentity:{kind:room.kind},messages:[
         {sourceRef:'message:'+(index+1).toString(16).padStart(24,'0'),sourceTimestamp:Date.now(),
@@ -66,9 +66,10 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
       for(const [title,owner,offset,status] of sample) {
         const task=await post('/api/secretary',{...group,action:'task',title,owner,dueAt:now+offset});
         if(status) await post('/api/secretary',{...group,action:'update-task',id:task.id,status});
-        await post('/api/secretary',{...group,action:'publish-task',id:task.id,title});
+        await post('/api/secretary',{...group,action:'publish-task',id:task.id,title,assigner:'ทีมประสานงาน',assignee:owner});
       }
-      await post('/api/secretary',{...group,action:'meeting',title:'คุยความคืบหน้ากับทีม',start:now+2*hour,end:now+3*hour});
+      const meeting=await post('/api/secretary',{...group,action:'meeting',title:'คุยความคืบหน้ากับทีม',start:now+2*hour,end:now+3*hour});
+      await post('/api/secretary',{...group,action:'publish-meeting',id:meeting.id,title:'นัดอัปเดตความคืบหน้า'});
       await post('/api/secretary',{...direct,action:'task',title:'เตรียมหัวข้อคุยครั้งถัดไป',owner:'บัญชีตัวอย่าง',dueAt:now+24*hour});
       await post('/api/secretary',{...group,action:'agent-draft',eventId:'message:'+('1'.padStart(24,'0')),tone:'internal'});
     }
@@ -83,8 +84,10 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const useOpenBot=process.env.SECRETARY_PREVIEW_OPENBOT==='1';
   const {base,publicBase}=await startSecretaryPreview(Number(process.env.SECRETARY_PREVIEW_PORT ?? 3036),{
     simulateIntegrations:true,publicPort:Number(process.env.SECRETARY_PUBLIC_PREVIEW_PORT ?? 3037),
+    ...(useOpenBot?{provider:'openbot',providers:createProviders({...process.env,OPENBOT_AGENT_URL:''})}:{}),
   });
   console.log('Webhook Log · '+base+' · CEO FLOW · '+publicBase+' · ข้อมูลจำลอง');
 }

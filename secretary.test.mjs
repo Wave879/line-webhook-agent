@@ -108,7 +108,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
   const aiJobs=async room=>(await call('/api/agent?'+query(room))).data.jobs;
   const send=(room,sequence,text,opts={})=>signed('/webhook',{ownSenderRef:room.account,chatRef:room.chat,chatName:room.name,
     chatIdentity:{kind:room.kind},includeOwn:true,delivery:opts.live?'live':'history',messages:[{
-      sourceRef:id(sequence),senderRef:opts.own?room.account:human,sourceTimestamp:now,text,contentType:opts.kind??0,
+      sourceRef:id(sequence),senderRef:opts.own?room.account:human,sender:opts.sender,sourceTimestamp:now,text,contentType:opts.kind??0,
       media:opts.media,mentions:opts.mentions,
     }]});
   const approveOptions={ role:'draft',connectorRead:true,connectorWrite:true,media:true };
@@ -372,6 +372,32 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       await settings(group,'set-work-settings',{driveEnabled:false});
       assert.equal((await settings(group,'drive-test')).status,403);
     });
+    await t.test('LINE มอบหมายงาน บันทึกนัด และสอบถามข้อมูลตามห้องในโหมดร่าง',async()=>{
+      const draft=async(seq,room=group)=>{
+        const rows=await until(()=>aiJobs(room),jobs=>jobs.some(job=>job.eventId===id(seq)&&job.status==='draft'));
+        return rows.find(job=>job.eventId===id(seq));
+      };
+      await send(group,40,'/ai เลขา มอบหมาย ส่งชุดเอกสาร | ทีมจัดซื้อ | 2026-09-11 16:30',{live:true,sender:'ผู้มอบหมายตัวอย่าง'});
+      assert.match((await draft(40)).answer,/ผู้มอบหมาย ผู้มอบหมายตัวอย่าง/);
+      const saved=(await state(group)).tasks.find(task=>task.sourceId===id(40));
+      assert.deepEqual([saved.title,saved.assigner,saved.owner,saved.dueAt],
+        ['ส่งชุดเอกสาร','ผู้มอบหมายตัวอย่าง','ทีมจัดซื้อ',Date.parse('2026-09-11T16:30:00+07:00')]);
+      await send(group,41,'/ai เลขา งานของ ทีมจัดซื้อ',{live:true});
+      assert.match((await draft(41)).answer,/ส่งชุดเอกสาร/);
+      await send(direct,42,'/ai เลขา งานของ ทีมจัดซื้อ',{live:true});
+      assert.doesNotMatch((await draft(42,direct)).answer,/ส่งชุดเอกสาร/);
+      await send(group,43,'/ai เลขา บันทึกนัด ประชุมตัวอย่าง | 2026-09-11 13:00 | 2026-09-11 13:30',{live:true});
+      assert.match((await draft(43)).answer,/บันทึกนัด ประชุมตัวอย่าง/);
+      await send(group,44,'/ai เลขา นัดหมาย',{live:true});
+      assert.match((await draft(44)).answer,/ประชุมตัวอย่าง/);
+      await send(group,45,'/ai เลขา บันทึกนัด วันที่ผิด | 2026-09-31 13:00 | 2026-09-31 13:30',{live:true});
+      assert.match((await draft(45)).answer,/ไม่ถูกต้อง/);
+      assert.ok(!(await state(group)).meetings.some(row=>row.sourceId===id(45)));
+      await send(group,46,'/ai เลขา มอบหมาย งานย้อนหลัง | ทีมจัดซื้อ | 2026-09-11 16:30');
+      assert.equal((await ai(group,'draft',{eventId:id(46)})).status,202);
+      await draft(46);
+      assert.ok(!(await state(group)).tasks.some(row=>row.sourceId===id(46)));
+    });
     await t.test('CEO FLOW แยกพอร์ต อ่านได้เฉพาะชื่อที่เผยแพร่ และเพิกถอนงานได้',async()=>{
       const front=await listen(app.publicWorkspace);
       const api=front+'/api/workspace';
@@ -393,9 +419,17 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       const internal=(await secretary(group,'task',{title:'ข้อมูลหลังบ้านเท่านั้น',owner:'ผู้ดูแลหลังบ้าน',dueAt:now+min})).data;
       assert.equal((await secretary(direct,'publish-task',{id:internal.id,title:'รายการข้ามห้อง'})).status,404);
       assert.equal((await secretary(group,'publish-task',{id:internal.id,title:'ส่งเอกสาร'})).status,200);
-      assert.deepEqual(await toJson(boardUrl),{id:board.data.publicId,title:'บอร์ดงานที่เผยแพร่',tasks:[{
+      assert.deepEqual(await toJson(boardUrl),{id:board.data.publicId,title:'บอร์ดงานที่เผยแพร่',meetings:[],tasks:[{
         title:'ส่งเอกสาร',dueAt:now+min,status:'open',
       }]});
+      const internalMeeting=(await state(group)).meetings.find(item=>item.sourceId===id(43));
+      await secretary(group,'publish-meeting',{id:internalMeeting.id,title:'นัดทีม'});
+      await secretary(group,'publish-task',{id:internal.id,title:'ส่งเอกสาร',assigner:'ฝ่ายงาน',assignee:'ทีมเอกสาร'});
+      const publicView=await toJson(boardUrl);
+      assert.deepEqual(publicView.meetings,[{title:'นัดทีม',start:internalMeeting.start,end:internalMeeting.end}]);
+      assert.deepEqual(publicView.tasks[0],{title:'ส่งเอกสาร',dueAt:now+min,status:'open',assigner:'ฝ่ายงาน',assignee:'ทีมเอกสาร'});
+      await secretary(group,'unpublish-meeting',{id:internalMeeting.id});
+      assert.deepEqual((await toJson(boardUrl)).meetings,[]);
       await secretary(group,'update-task',{id:internal.id,status:'done'});
       assert.equal((await toJson(boardUrl)).tasks[0].status,'done');
       const scoped=await fetch(base+'/workspace?'+query(group),{redirect:'manual'});

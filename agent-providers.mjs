@@ -237,7 +237,7 @@ export function startAgentWorker(store,providers,countMessages,{interval=350,sec
       try {
         const room={account:job.account,chat:job.chat,kind:job.kind};
         const context = { ...store.context(job), messageCount: countMessages(job.account,job.chat), facts:secretary?.recall(room) };
-        const local = job.input.startsWith('เลขา ') ? await secretary?.answer(room,job.input) : null;
+        const local = job.input.startsWith('เลขา ') ? await secretary?.answer(room,job.input,job) : null;
         const result = local ? checkedResult(typeof local==='string'?local:local.answer,context,{tools:local.tools})
           : await providers.run(job,context,stopSignal.signal);
         store.finishAi(job,result);
