@@ -57,11 +57,11 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
   });
   const downstreamUrl=await listen(downstream);
   const provider={
-    available:{demo:true,n8n:true},
+    available:{demo:true,n8n:true,openbot:true},
     async run(job,context){
       providerCalls.push({job,context});
       const memory=context.history.findLast(row=>row.input.startsWith('จำว่า '));
-      return {answer:job.input==='จำอะไร' ? memory?.input.slice(5)||'ไม่มีความจำ' : 'ร่างทดสอบ '+job.input,
+      return {answer:context.secretaryResult??(job.input==='จำอะไร' ? memory?.input.slice(5)||'ไม่มีความจำ' : 'ร่างทดสอบ '+job.input),
         citations:[],tools:[]};
     },
   };
@@ -397,6 +397,20 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.equal((await ai(group,'draft',{eventId:id(46)})).status,202);
       await draft(46);
       assert.ok(!(await state(group)).tasks.some(row=>row.sourceId===id(46)));
+    });
+    await t.test('แท็กท้ายคำสั่งและแท็กอย่างเดียวเรียก OpenBot พร้อมผลจากระบบเลขา',async()=>{
+      assert.equal((await ai(group,'policy',{provider:'openbot',mode:'draft',trigger:'command'})).status,200);
+      await send(group,55,'เลขา มอบหมาย ส่งข้อมูลทดสอบ | ทีมบัญชี | 2026-09-11 16:30 @Ai+m',{live:true});
+      await send(group,56,'@Ai+m',{live:true});
+      await until(()=>aiJobs(group),jobs=>[55,56].every(seq=>jobs.some(job=>job.eventId===id(seq)&&job.status==='draft')));
+      const saved=(await state(group)).tasks.find(task=>task.sourceId===id(55));
+      assert.equal(saved.owner,'ทีมบัญชี');
+      const command=providerCalls.find(call=>call.job.eventId===id(55));
+      const standalone=providerCalls.find(call=>call.job.eventId===id(56));
+      assert.equal(command.job.provider,'openbot');
+      assert.match(command.context.secretaryResult,/บันทึกงาน ส่งข้อมูลทดสอบ/);
+      assert.equal(standalone.job.provider,'openbot');
+      assert.match(standalone.job.input,/ยังไม่ได้ระบุเรื่อง/);
     });
     await t.test('CEO FLOW แยกพอร์ต อ่านได้เฉพาะชื่อที่เผยแพร่ และเพิกถอนงานได้',async()=>{
       const front=await listen(app.publicWorkspace);

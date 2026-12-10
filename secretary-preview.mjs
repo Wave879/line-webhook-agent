@@ -72,11 +72,12 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
       await post('/api/secretary',{...group,action:'publish-meeting',id:meeting.id,title:'นัดอัปเดตความคืบหน้า'});
       await post('/api/secretary',{...direct,action:'task',title:'เตรียมหัวข้อคุยครั้งถัดไป',owner:'บัญชีตัวอย่าง',dueAt:now+24*hour});
       if(provider==='openbot') {
-        await post('/webhook',{ownSenderRef:account,chatRef:group.chat,chatName:group.name,chatIdentity:{kind:group.kind},delivery:'live',messages:[{
-          sourceRef:'message:'+'f'.repeat(24),sourceTimestamp:Date.now(),senderRef:sender,sender:'ผู้ส่งตัวอย่าง',
-          text:'@Ai+m รหัสรายงานโครงการตัวอย่างคืออะไร',contentType:0,
-          mentions:[{memberRef:account,label:'@Ai+m',startUtf16:0,endUtf16:5}],
-        }]},true);
+        const requests=[['f','รหัสรายงานโครงการตัวอย่างคืออะไร '],['e','']];
+        await post('/webhook',{ownSenderRef:account,chatRef:group.chat,chatName:group.name,chatIdentity:{kind:group.kind},delivery:'live',
+          messages:requests.map(([ref,question])=>({sourceRef:'message:'+ref.repeat(24),sourceTimestamp:Date.now(),senderRef:sender,
+            sender:'ผู้ส่งตัวอย่าง',text:question+'@Ai+m',contentType:0,
+            mentions:[{memberRef:account,label:'@Ai+m',startUtf16:question.length,endUtf16:question.length+5}],
+          }))},true);
       } else {
         await post('/api/secretary',{...group,action:'agent-draft',eventId:'message:'+('1'.padStart(24,'0')),tone:'internal'});
       }

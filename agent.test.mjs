@@ -162,17 +162,26 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal((await push(group,4,null,{kind:99,media:{fileName:'sample.pdf'}})).status,200);
     await push(group,40,'/ai legacy');
     await push(group,41,'@Aiiim false match');
-    await push(group,42,'@Ai+m');
     await push(group,43,'@Ai+m ทดสอบ',{mentions:[{label:'@Ai+m',memberRef:sender,startUtf16:0,endUtf16:5}]});
     await push(group,44,'@All ทดสอบ',{mentions:[{label:'@All',startUtf16:0,endUtf16:4}]});
     await push(group,45,'@Ai+mocks ทดสอบ');
+    await push(group,48,'ฝากถาม @Ai+m',{mentions:[{label:'@Ai+m',memberRef:sender,startUtf16:7,endUtf16:12}]});
+    await push(group,49,'https://example.invalid/inbox@Ai+m.example ทดสอบ');
     const rows = (await call('/events?'+new URLSearchParams({account,chat:group.chat}))).data.events;
     assert.equal(rows.find(row=>row.id===eventId(4)).type,'file');
     assert.equal((await read(group)).jobs.length,0);
 
+    await push(group,42,'@Ai+m');
+    assert.ok((await jobStatus(group,42,'draft')).answer);
+    await push(group,50,'นับข้อความ @Ai+m');
+    assert.deepEqual((await jobStatus(group,50,'draft')).tools,['room_message_count']);
+    await push(group,51,'ช่วย @Ai+m ดูสถานะ');
+    assert.ok((await jobStatus(group,51,'draft')).answer);
+
     const reportedName='@ชื่อที่ LINE แสดง';
-    await push(direct,46,reportedName+' นับข้อความ',{mentions:[{label:reportedName,memberRef:account,
-      startUtf16:0,endUtf16:reportedName.length}]});
+    const request='นับข้อความ ';
+    await push(direct,46,request+reportedName,{mentions:[{label:reportedName,memberRef:account,
+      startUtf16:request.length,endUtf16:request.length+reportedName.length}]});
     assert.deepEqual((await jobStatus(direct,46,'draft')).tools,['room_message_count']);
     await configure(direct,{action:'policy',mode:'draft',provider:'demo',trigger:'command',callName:'ชื่อทดสอบ'});
     await push(direct,47,'@ชื่อทดสอบ: นับข้อความ');

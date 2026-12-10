@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { defaultCallName, mentionPrompt } from './agent-mention.mjs';
+import { defaultCallName, hasLeadingMention, mentionPrompt } from './agent-mention.mjs';
 
 const activeForOrder = "'queued','processing'";
 const segmenter = new Intl.Segmenter('th', { granularity: 'word' });
@@ -121,8 +121,8 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
           record.time > time + 60_000))) return 0;
       const text = record.content.text?.trim();
       const requested = mentionPrompt(record,policy.callName);
-      if(!forceDraft&&record.leadingMention&&requested===null) return 0;
-      const input = requested ?? text;
+      if(!forceDraft&&requested===null&&hasLeadingMention(record)) return 0;
+      const input = requested==='' ? 'ผู้ใช้แท็กเรียกคุณโดยยังไม่ได้ระบุเรื่อง ตอบสั้น ๆ ว่าพร้อมช่วยและถามว่าต้องการให้ช่วยอะไร' : requested ?? text;
       if (!input || (!forceDraft && policy.trigger === 'command' && requested===null)) return 0;
       const styles={ internal:'สุภาพและตรงประเด็นสำหรับเพื่อนร่วมงาน',
         customer:'สุภาพสำหรับลูกค้า',executive:'สรุปสั้นสำหรับผู้บริหาร' };

@@ -303,7 +303,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     if (command.startsWith('มอบหมาย ')||command.startsWith('บันทึกนัด ')) {
       if(job?.forceDraft!==0||policy(room).role==='observe') return 'เปิดสิทธิ์เลขาของห้องและส่งคำสั่งจากข้อความใหม่เพื่อบันทึก';
       const record=source(room,job.eventId);
-      if(!mentionPrompt(record,callName)?.startsWith('เลขา ')) return 'แท็ก @'+callName+' แล้วพิมพ์ เลขา เพื่อบันทึก';
+      if(!mentionPrompt(record,callName)?.startsWith('เลขา ')) return 'แท็ก @'+callName+' ในข้อความคำสั่ง เลขา เพื่อบันทึก';
       const [verb,...parts]=command.split(' ');
       const [title,second,third,...extra]=parts.join(' ').split('|').map(part=>part.trim());
       if(!title||!second||!third||extra.length) return verb==='มอบหมาย'
