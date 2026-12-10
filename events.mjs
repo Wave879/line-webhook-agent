@@ -16,6 +16,23 @@ export function linkedNames(message) {
   });
 }
 
+function leadingMention(message) {
+  if(typeof message.text!=='string'||!Array.isArray(message.mentions)) return null;
+  const content=message.text.trimStart();
+  const start=message.text.length-content.length;
+  const candidates=message.mentions.slice(0,100).filter(entry=>{
+    const label=entry?.label;
+    if(typeof label!=='string'||label.length>81||!label.startsWith('@')||!content.startsWith(label)) return false;
+    if(entry.startUtf16!==undefined||entry.endUtf16!==undefined) {
+      return entry.startUtf16===start&&entry.endUtf16===start+label.length;
+    }
+    return !content[label.length]||/[\s:：,]/u.test(content[label.length]);
+  });
+  if(candidates.length!==1) return candidates.length?{account:null,label:''}:null;
+  const entry=candidates[0];
+  return {account:entry.memberRef??null,label:entry.label};
+}
+
 export function lineEvent(destination, event, origin) {
   const source = event.source ?? {};
   const message = event.message ?? {};
@@ -45,6 +62,7 @@ export function desktopEvents(result) {
   return result.messages.filter(message => result.includeOwn === true || message.senderRef !== result.ownSenderRef).map(message => {
     const media = message.media ?? {};
     const links = linkedNames(message);
+    const firstMention=leadingMention(message);
     // The reader only establishes these numeric media types. Retain unknown codes.
     const type = {
       0: typeof message.text === 'string' ? 'text' : 'unknown', 1: 'image', 7: 'sticker',
@@ -59,6 +77,7 @@ export function desktopEvents(result) {
       sender: { id: message.senderRef ?? null, name: message.sender ?? null, own: message.senderRef === result.ownSenderRef },
       linkedNames: links,
       ...(links.some(link => link.target === result.ownSenderRef) ? { mentionedAccount: true } : {}),
+      ...(firstMention?{leadingMention:firstMention}:{}),
       content: {
         text: message.text ?? null, messageId: message.sourceMessageId ?? null,
         rawType: message.contentType ?? null, fileName: media.fileName ?? null,

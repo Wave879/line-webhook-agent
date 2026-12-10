@@ -228,9 +228,9 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.ok(daily.decisions.some(row=>row.eventId===id(9)));
     });
     await t.test('10 AI จำบริบทจากห้องเดิมและไม่ปนห้อง',async()=>{
-      await send(group,10,'/ai จำว่า ABC-123',{live:true});
-      await send(group,11,'/ai จำอะไร',{live:true});
-      await send(direct,12,'/ai จำอะไร',{live:true});
+      await send(group,10,'@Ai+m จำว่า ABC-123',{live:true});
+      await send(group,11,'@Ai+m จำอะไร',{live:true});
+      await send(direct,12,'@Ai+m จำอะไร',{live:true});
       const a=await until(()=>aiJobs(group),jobs=>jobs.some(row=>row.eventId===id(11)&&row.status==='draft'));
       const b=await until(()=>aiJobs(direct),jobs=>jobs.some(row=>row.eventId===id(12)&&row.status==='draft'));
       assert.match(a.find(row=>row.eventId===id(11)).answer,/ABC-123/);
@@ -240,7 +240,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       await secretary(group,'remember',{key:'กำหนดส่ง',value:'วันพฤหัสบดี'});
       assert.equal((await state(group)).facts[0].value,'วันพฤหัสบดี');
       assert.equal((await state(direct)).facts.length,0);
-      await send(group,13,'/ai เลขา จำอะไร',{live:true});
+      await send(group,13,'@Ai+m เลขา จำอะไร',{live:true});
       const jobs=await until(()=>aiJobs(group),rows=>rows.some(row=>row.eventId===id(13)&&row.status==='draft'));
       assert.match(jobs.find(row=>row.eventId===id(13)).answer,/วันพฤหัสบดี/);
       assert.equal((await secretary(direct,'forget',{id:'กำหนดส่ง'})).status,404);
@@ -289,7 +289,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.equal(writes.length,1);assert.equal(writes[0].key,request.id);assert.equal(writes[0].auth,'Bearer fixture-only');
       const invitation=(await secretary(group,'propose-write',{name:'calendar.invite',input:{meetingId:meeting.id}})).data;
       assert.equal((await secretary(group,'approve-write',{id:invitation.id,expectedStatus:'pending'})).data.reference,'INVITE-1');
-      await send(group,15,'/ai เลขา ค้น CRM fixture',{live:true});
+      await send(group,15,'@Ai+m เลขา ค้น CRM fixture',{live:true});
       const jobs=await until(()=>aiJobs(group),rows=>rows.some(row=>row.eventId===id(15)&&row.status==='draft'));
       assert.deepEqual(jobs.find(row=>row.eventId===id(15)).tools,['crm.lookup']);
     });
@@ -330,8 +330,8 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.equal((await settings(group,'background',{body:'ใช้คำว่าโครงการดาวเทียม'})).status,200);
       assert.equal((await settings(group,'background',{body:'x'.repeat(8001)})).status,400);
       assert.equal((await settings(direct)).data.background,'');
-      await send(group,30,'/ai ทดสอบบริบท',{live:true});
-      await send(direct,31,'/ai ทดสอบบริบท',{live:true});
+      await send(group,30,'@Ai+m ทดสอบบริบท',{live:true});
+      await send(direct,31,'@Ai+m ทดสอบบริบท',{live:true});
       await until(()=>providerCalls,rows=>[30,31].every(seq=>rows.some(row=>row.job.eventId===id(seq))));
       assert.equal(providerCalls.find(row=>row.job.eventId===id(30)).context.background,'ใช้คำว่าโครงการดาวเทียม');
       assert.equal(providerCalls.find(row=>row.job.eventId===id(31)).context.background,undefined);
@@ -377,23 +377,23 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
         const rows=await until(()=>aiJobs(room),jobs=>jobs.some(job=>job.eventId===id(seq)&&job.status==='draft'));
         return rows.find(job=>job.eventId===id(seq));
       };
-      await send(group,40,'/ai เลขา มอบหมาย ส่งชุดเอกสาร | ทีมจัดซื้อ | 2026-09-11 16:30',{live:true,sender:'ผู้มอบหมายตัวอย่าง'});
+      await send(group,40,'@Ai+m เลขา มอบหมาย ส่งชุดเอกสาร | ทีมจัดซื้อ | 2026-09-11 16:30',{live:true,sender:'ผู้มอบหมายตัวอย่าง'});
       assert.match((await draft(40)).answer,/ผู้มอบหมาย ผู้มอบหมายตัวอย่าง/);
       const saved=(await state(group)).tasks.find(task=>task.sourceId===id(40));
       assert.deepEqual([saved.title,saved.assigner,saved.owner,saved.dueAt],
         ['ส่งชุดเอกสาร','ผู้มอบหมายตัวอย่าง','ทีมจัดซื้อ',Date.parse('2026-09-11T16:30:00+07:00')]);
-      await send(group,41,'/ai เลขา งานของ ทีมจัดซื้อ',{live:true});
+      await send(group,41,'@Ai+m เลขา งานของ ทีมจัดซื้อ',{live:true});
       assert.match((await draft(41)).answer,/ส่งชุดเอกสาร/);
-      await send(direct,42,'/ai เลขา งานของ ทีมจัดซื้อ',{live:true});
+      await send(direct,42,'@Ai+m เลขา งานของ ทีมจัดซื้อ',{live:true});
       assert.doesNotMatch((await draft(42,direct)).answer,/ส่งชุดเอกสาร/);
-      await send(group,43,'/ai เลขา บันทึกนัด ประชุมตัวอย่าง | 2026-09-11 13:00 | 2026-09-11 13:30',{live:true});
+      await send(group,43,'@Ai+m เลขา บันทึกนัด ประชุมตัวอย่าง | 2026-09-11 13:00 | 2026-09-11 13:30',{live:true});
       assert.match((await draft(43)).answer,/บันทึกนัด ประชุมตัวอย่าง/);
-      await send(group,44,'/ai เลขา นัดหมาย',{live:true});
+      await send(group,44,'@Ai+m เลขา นัดหมาย',{live:true});
       assert.match((await draft(44)).answer,/ประชุมตัวอย่าง/);
-      await send(group,45,'/ai เลขา บันทึกนัด วันที่ผิด | 2026-09-31 13:00 | 2026-09-31 13:30',{live:true});
+      await send(group,45,'@Ai+m เลขา บันทึกนัด วันที่ผิด | 2026-09-31 13:00 | 2026-09-31 13:30',{live:true});
       assert.match((await draft(45)).answer,/ไม่ถูกต้อง/);
       assert.ok(!(await state(group)).meetings.some(row=>row.sourceId===id(45)));
-      await send(group,46,'/ai เลขา มอบหมาย งานย้อนหลัง | ทีมจัดซื้อ | 2026-09-11 16:30');
+      await send(group,46,'@Ai+m เลขา มอบหมาย งานย้อนหลัง | ทีมจัดซื้อ | 2026-09-11 16:30');
       assert.equal((await ai(group,'draft',{eventId:id(46)})).status,202);
       await draft(46);
       assert.ok(!(await state(group)).tasks.some(row=>row.sourceId===id(46)));

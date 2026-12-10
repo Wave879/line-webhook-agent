@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { defaultCallName, mentionPrompt } from './agent-mention.mjs';
 
 const activeForOrder = "'queued','processing'";
-const triggerPattern = /^\/ai(?:\s+|$)/iu;
 const segmenter = new Intl.Segmenter('th', { granularity: 'word' });
 const terms = text => new Set([...segmenter.segment(text.normalize('NFKC').toLowerCase())]
   .filter(part => part.isWordLike).map(part => part.segment));
@@ -18,7 +18,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_policies (
       room TEXT PRIMARY KEY, mode TEXT NOT NULL, provider TEXT NOT NULL, trigger TEXT NOT NULL,
-      version TEXT NOT NULL, enabledAt INTEGER NOT NULL
+      version TEXT NOT NULL, enabledAt INTEGER NOT NULL, callName TEXT NOT NULL DEFAULT '${defaultCallName}'
     );
     CREATE TABLE IF NOT EXISTS agent_jobs (
       seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, room TEXT NOT NULL, account TEXT NOT NULL,
@@ -42,11 +42,14 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
       room TEXT NOT NULL, provider TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY(room,provider)
     );
   `);
+  if(!db.prepare('PRAGMA table_info(agent_policies)').all().some(column=>column.name==='callName')) {
+    db.exec(`ALTER TABLE agent_policies ADD COLUMN callName TEXT NOT NULL DEFAULT '${defaultCallName}'`);
+  }
   const query = sql => db.prepare(sql);
   const byId = query('SELECT * FROM agent_jobs WHERE id=?');
-  const getPolicy = query('SELECT mode,provider,trigger,version,enabledAt FROM agent_policies WHERE room=?');
+  const getPolicy = query('SELECT mode,provider,trigger,version,enabledAt,callName FROM agent_policies WHERE room=?');
   const jobForEvent = query('SELECT status,provider,answer FROM agent_jobs WHERE room=? AND eventId=?');
-  const defaultPolicy = { mode: 'off', provider: 'demo', trigger: 'command', version: '', enabledAt: 0 };
+  const defaultPolicy = { mode: 'off', provider: 'demo', trigger: 'command', version: '', enabledAt: 0, callName:defaultCallName };
   const policyFor = room => getPolicy.get(room) ?? defaultPolicy;
   const enqueue = query(`INSERT OR IGNORE INTO agent_jobs
     (id,room,account,chat,roomName,kind,eventId,eventTime,input,provider,version,forceDraft,status,createdAt,updatedAt,readyAt)
@@ -91,13 +94,15 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
       const key = scope(account,chat);
       return inTransaction(() => {
         const current = policyFor(key);
-        if (current.mode === change.mode && current.provider === change.provider && current.trigger === change.trigger) return current;
+        const callName=change.callName===undefined?current.callName:typeof change.callName==='string'?change.callName.trim():'';
+        if(!callName||callName.length>80||/[\p{Cc}\p{Cf}@/:：,]/u.test(callName)||/^all$/iu.test(callName)) throw new Error('invalid-policy');
+        if (current.mode === change.mode && current.provider === change.provider && current.trigger === change.trigger && current.callName===callName) return current;
         const time = now();
         const version = randomUUID();
-        query(`INSERT INTO agent_policies(room,mode,provider,trigger,version,enabledAt) VALUES(?,?,?,?,?,?)
+        query(`INSERT INTO agent_policies(room,mode,provider,trigger,version,enabledAt,callName) VALUES(?,?,?,?,?,?,?)
           ON CONFLICT(room) DO UPDATE SET mode=excluded.mode,provider=excluded.provider,
-          trigger=excluded.trigger,version=excluded.version,enabledAt=excluded.enabledAt`)
-          .run(key,change.mode,change.provider,change.trigger,version,time);
+          trigger=excluded.trigger,version=excluded.version,enabledAt=excluded.enabledAt,callName=excluded.callName`)
+          .run(key,change.mode,change.provider,change.trigger,version,time,callName);
         query(`UPDATE agent_jobs SET status='cancelled',error='policy-changed',updatedAt=?
           WHERE room=? AND status IN ('queued','processing','draft','reply_queued')`).run(time,key);
         return policyFor(key);
@@ -115,9 +120,10 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
       if (policy.mode === 'off' || (!forceDraft && (record.time < Math.max(policy.enabledAt,time - 300_000) ||
           record.time > time + 60_000))) return 0;
       const text = record.content.text?.trim();
-      const commanded = triggerPattern.test(text ?? '');
-      const input = commanded ? text.replace(triggerPattern,'').trim() : text;
-      if (!input || (!forceDraft && policy.trigger === 'command' && !commanded)) return 0;
+      const requested = mentionPrompt(record,policy.callName);
+      if(!forceDraft&&record.leadingMention&&requested===null) return 0;
+      const input = requested ?? text;
+      if (!input || (!forceDraft && policy.trigger === 'command' && requested===null)) return 0;
       const styles={ internal:'สุภาพและตรงประเด็นสำหรับเพื่อนร่วมงาน',
         customer:'สุภาพสำหรับลูกค้า',executive:'สรุปสั้นสำหรับผู้บริหาร' };
       const question = forceDraft && Object.hasOwn(styles,tone)

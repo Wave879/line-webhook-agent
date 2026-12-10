@@ -71,7 +71,7 @@ function render() {
     option.disabled=!ready&&id!==state.policy.provider;
     return option;
   }));
-  for (const key of ['provider','mode','trigger']) policy[key].value=state.policy[key];
+  for (const key of ['provider','mode','trigger','callName']) policy[key].value=state.policy[key];
   policy.mode.querySelector('[value="auto"]').disabled=!state.allowSend;
   element('send-status').textContent=state.allowSend?'เซิร์ฟเวอร์เปิดตัวส่ง LINE':'เซิร์ฟเวอร์ปิดการส่ง LINE จริง';
   const permissions=forms.permissions.elements;

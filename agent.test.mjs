@@ -76,10 +76,10 @@ async function waitFor(read,condition) {
   assert.fail('waitFor: job did not reach expected state');
 }
 
-function message(room,seq,text,time,{own=false,kind=0,delivery='live',media}={}) {
+function message(room,seq,text,time,{own=false,kind=0,delivery='live',media,mentions}={}) {
   return { ownSenderRef:room.account,chatRef:room.chat,chatName:room.name,chatIdentity:{ kind:room.kind },
     includeOwn:true,delivery,messages:[{ sourceRef:eventId(seq),senderRef:own?room.account:sender,
-      sourceTimestamp:time,text,contentType:kind,media }] };
+      sourceTimestamp:time,text,contentType:kind,media,mentions }] };
 }
 
 test('Desktop webhook, room context, every adapter, persistence and protected sending',async () => {
@@ -155,29 +155,45 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal((await policy(group)).status,200);
     assert.equal((await policy(direct)).status,200);
     assert.equal((await call('/api/agent',{account,chat:group.chat,action:'policy'},{headers:{origin:'https://other.invalid'}})).status,403);
-    assert.equal((await call('/webhook',message(group,1,'/ai ignored',now))).status,401);
+    assert.equal((await call('/webhook',message(group,1,'@Ai+m ignored',now))).status,401);
     assert.equal((await push(group,1,'ordinary')).data.accepted,1);
-    assert.equal((await push(group,2,'/ai own',{own:true})).status,200);
-    assert.equal((await push(group,3,'/ai history',{delivery:'history'})).status,200);
+    assert.equal((await push(group,2,'@Ai+m own',{own:true})).status,200);
+    assert.equal((await push(group,3,'@Ai+m history',{delivery:'history'})).status,200);
     assert.equal((await push(group,4,null,{kind:99,media:{fileName:'sample.pdf'}})).status,200);
+    await push(group,40,'/ai legacy');
+    await push(group,41,'@Aiiim false match');
+    await push(group,42,'@Ai+m');
+    await push(group,43,'@Ai+m ทดสอบ',{mentions:[{label:'@Ai+m',memberRef:sender,startUtf16:0,endUtf16:5}]});
+    await push(group,44,'@All ทดสอบ',{mentions:[{label:'@All',startUtf16:0,endUtf16:4}]});
+    await push(group,45,'@Ai+mocks ทดสอบ');
     const rows = (await call('/events?'+new URLSearchParams({account,chat:group.chat}))).data.events;
     assert.equal(rows.find(row=>row.id===eventId(4)).type,'file');
     assert.equal((await read(group)).jobs.length,0);
 
+    const reportedName='@ชื่อที่ LINE แสดง';
+    await push(direct,46,reportedName+' นับข้อความ',{mentions:[{label:reportedName,memberRef:account,
+      startUtf16:0,endUtf16:reportedName.length}]});
+    assert.deepEqual((await jobStatus(direct,46,'draft')).tools,['room_message_count']);
+    await configure(direct,{action:'policy',mode:'draft',provider:'demo',trigger:'command',callName:'ชื่อทดสอบ'});
+    await push(direct,47,'@ชื่อทดสอบ: นับข้อความ');
+    assert.deepEqual((await jobStatus(direct,47,'draft')).tools,['room_message_count']);
+    assert.equal((await read(direct)).policy.callName,'ชื่อทดสอบ');
+    await configure(direct,{action:'policy',mode:'draft',provider:'demo',trigger:'command',callName:'Ai+m'});
+
     assert.equal((await configure(group,{action:'add-document',title:'วันส่งมอบ',body:'ทีมส่งมอบวันพฤหัสบดี'})).status,201);
-    await push(group,5,'/ai จำว่า แผนมีรหัส 639');
-    assert.equal((await push(group,5,'/ai จำว่า แผนมีรหัส 639')).data.accepted,0);
-    await push(group,6,'/ai จำอะไร');
+    await push(group,5,'@Ai+m จำว่า แผนมีรหัส 639');
+    assert.equal((await push(group,5,'@Ai+m จำว่า แผนมีรหัส 639')).data.accepted,0);
+    await push(group,6,'@Ai+m จำอะไร');
     assert.match((await jobStatus(group,6,'draft')).answer,/639/);
-    await push(direct,7,'/ai จำอะไร');
+    await push(direct,7,'@Ai+m จำอะไร');
     assert.doesNotMatch((await jobStatus(direct,7,'draft')).answer,/639/);
-    await push(group,8,'/ai วันส่งมอบ');
+    await push(group,8,'@Ai+m วันส่งมอบ');
     const rag = await jobStatus(group,8,'draft');
     assert.match(rag.answer,/พฤหัสบดี/);
     assert.deepEqual(rag.citations,['วันส่งมอบ']);
-    await push(direct,9,'/ai วันส่งมอบ');
+    await push(direct,9,'@Ai+m วันส่งมอบ');
     assert.deepEqual((await jobStatus(direct,9,'draft')).citations,[]);
-    await push(group,10,'/ai นับข้อความ');
+    await push(group,10,'@Ai+m นับข้อความ');
     assert.deepEqual((await jobStatus(group,10,'draft')).tools,['room_message_count']);
     assert.equal((await configure(group,{action:'draft',eventId:eventId(1)})).status,202);
     await jobStatus(group,1,'draft');
@@ -187,7 +203,7 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     const seqByProvider = { openbot:11,n8n:12,dify:13,openai:14,ollama:15 };
     for (const [provider,seq] of Object.entries(seqByProvider)) {
       assert.equal((await policy(group,'draft',provider)).status,200);
-      await push(group,seq,'/ai วันส่งมอบ');
+      await push(group,seq,'@Ai+m วันส่งมอบ');
       const job=await jobStatus(group,seq,'draft');
       assert.match(job.answer,/test answer/);
       if (['openai','ollama'].includes(provider)) assert.deepEqual(job.tools,['room_message_count']);
@@ -202,13 +218,13 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal((await read(group)).jobs.find(job=>job.eventId===eventId(15)).status,'draft');
     assert.equal((await read(group)).documents.length,1);
     assert.equal((await policy(group,'draft','dify')).status,200);
-    await push(group,16,'/ai ต่อจากเดิม');
+    await push(group,16,'@Ai+m ต่อจากเดิม');
     await jobStatus(group,16,'draft');
     assert.equal(incoming.filter(item=>item.path==='/dify').at(-1).body.conversation_id,'fixture-session');
 
     assert.equal((await policy(group,'auto','n8n')).status,200);
     assert.equal((await policy(direct,'auto','demo')).status,400);
-    await push(group,17,'/ai test output');
+    await push(group,17,'@Ai+m test output');
     await jobStatus(group,17,'reply_queued');
     const outbound = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
     assert.equal(outbound.chat,group.chat);
@@ -226,13 +242,13 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:outbound.id,token:outbound.token,status})).status,200);
     await jobStatus(group,17,'sent');
 
-    await push(group,18,'/ai send unknown');
+    await push(group,18,'@Ai+m send unknown');
     await jobStatus(group,18,'reply_queued');
     const uncertain = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
     now+=151_000;
     assert.equal((await signed('/api/agent/outbox',{action:'claim'})).data.job,null);
     await jobStatus(group,18,'send_unknown');
-    await push(group,19,'/ai later reply');
+    await push(group,19,'@Ai+m later reply');
     await jobStatus(group,19,'reply_queued');
     assert.equal((await signed('/api/agent/outbox',{action:'claim'})).data.job,null);
     assert.equal((await configure(group,{action:'resolve-send',id:uncertain.id,recorded:false})).status,200);

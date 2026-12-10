@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { mentionPrompt } from './agent-mention.mjs';
 
 const dayMs = 86_400_000;
 const minuteMs = 60_000;
@@ -297,12 +298,12 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     return items(room,'fact').slice(0,20).map(({key,value})=>({key,value}));
   }
 
-  async function answer(room,input,job) {
+  async function answer(room,input,job,callName) {
     const command=input.trim().replace(/^เลขา\s*/u,'');
     if (command.startsWith('มอบหมาย ')||command.startsWith('บันทึกนัด ')) {
       if(job?.forceDraft!==0||policy(room).role==='observe') return 'เปิดสิทธิ์เลขาของห้องและส่งคำสั่งจากข้อความใหม่เพื่อบันทึก';
       const record=source(room,job.eventId);
-      if(!/^\/ai\s+เลขา\s+/iu.test(record.content?.text?.trim()??'')) return 'ขึ้นต้นข้อความด้วย /ai เลขา เพื่อบันทึก';
+      if(!mentionPrompt(record,callName)?.startsWith('เลขา ')) return 'แท็ก @'+callName+' แล้วพิมพ์ เลขา เพื่อบันทึก';
       const [verb,...parts]=command.split(' ');
       const [title,second,third,...extra]=parts.join(' ').split('|').map(part=>part.trim());
       if(!title||!second||!third||extra.length) return verb==='มอบหมาย'

@@ -36,7 +36,8 @@
         <form id="agent-form">
           <div class="row"><label>ผู้ประมวลผล AI<select name="provider"></select></label>
             <label>การทำงาน<select name="mode"><option value="off">เก็บ Log</option><option value="draft">ทำร่าง</option><option value="auto">ส่งอัตโนมัติ</option></select></label>
-            <label>ข้อความที่เรียก Agent<select name="trigger"><option value="command">ขึ้นต้นด้วย /ai</option><option value="all">ทุกข้อความ</option></select></label></div>
+            <label>ข้อความที่เรียก Agent<select name="trigger"><option value="command">ขึ้นต้นด้วย @ชื่อ LINE</option><option value="all">ทุกข้อความ</option></select></label>
+            <label>ชื่อ LINE ที่ใช้เรียก<input name="callName" maxlength="80" required placeholder="Ai+m"></label></div>
           <p id="send-status"></p><button>บันทึกการทำงาน</button>
         </form>
         <form id="permissions-form" class="divider">

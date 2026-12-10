@@ -130,9 +130,10 @@ function desktopClient() {
 }
 
 function memberMentions(message) {
-  return ['recognized_members', 'recognized_mixed'].includes(message.mentions?.state)
-    ? message.mentions.tokens.filter(token => token.target === 'member').map(token => ({
+  return ['recognized_members', 'recognized_mixed', 'recognized_all'].includes(message.mentions?.state)
+    ? message.mentions.tokens.map(token => ({
       memberRef: token.memberRef, label: token.text?.length <= 81 ? token.text : null,
+      startUtf16:token.startUtf16,endUtf16:token.endUtf16,
       profile: token.identityResolved === true && token.displayName?.length <= 80 ? token.displayName : null,
     })) : [];
 }
