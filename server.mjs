@@ -10,6 +10,7 @@ import { createSenderNames } from './senders.mjs';
 import { matchHistoryNames, parseExportedHistory } from './history-names.mjs';
 import { createInbox } from './inbox.mjs';
 import { validRoom } from './agent-store.mjs';
+import { SecretaryError } from './secretary.mjs';
 import { createProviders, startAgentWorker } from './agent-providers.mjs';
 
 const maxBodyBytes = 256 * 1024;
@@ -28,14 +29,14 @@ function signature(body, secret) {
   return createHmac('sha256', secret).update(body).digest('base64');
 }
 
-async function readJson(request, secret, signatureHeader = 'x-line-signature') {
+async function readJson(request, secret, signatureHeader = 'x-line-signature', limit = maxBodyBytes) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size <= maxBodyBytes) chunks.push(chunk);
+    if (size <= limit) chunks.push(chunk);
   }
-  if (size > maxBodyBytes) throw new HttpError(413, 'Request body too large');
+  if (size > limit) throw new HttpError(413, 'Request body too large');
   const body = Buffer.concat(chunks);
 
   if (secret) {
@@ -115,7 +116,7 @@ function mockPayload(sample) {
 
 export function createWebhookServer({
   secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
-  parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow,
+  parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions,
 } = {}) {
   if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
   const mock = mode === 'mock';
@@ -134,7 +135,7 @@ export function createWebhookServer({
   const pageNav = current => '<nav class="page-nav" aria-label="หน้าหลัก">' +
     '<a href="/"' + (current === '/' ? ' aria-current="page"' : '') + '>หน้า Log</a>' +
     '<a href="/chats"' + (current === '/chats' ? ' aria-current="page"' : '') + '>ตรวจแชตและกลุ่ม</a>' +
-    '<a href="/agent">Agent</a></nav>';
+    '<a href="/agent">Agent</a><a href="/secretary">เลขา</a></nav>';
   const simulatorPage = demoPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '');
   const homePage = desktopPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '')
     .replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/, pageNav('/')) ?? simulatorPage;
@@ -143,14 +144,20 @@ export function createWebhookServer({
     .replace('<title>LINE WEBHOOK LOG</title>', '<title>ตรวจแชตและกลุ่ม | LINE WEBHOOK LOG</title>');
   const pending = new Set();
   const processed = new Map();
-  const inbox = mock ? createInbox(inboxFile, desktopSecret ? { allowSend: agentAllowSend, now: agentNow } : undefined) : null;
+  const senderNames = createSenderNames(mock && desktopSecret ? sendersFile : undefined);
+  const inbox = mock ? createInbox(inboxFile, desktopSecret ? { allowSend: agentAllowSend, now: agentNow,
+    secretaryOptions: { now:agentNow,nameFor:row=>senderNames.display(row).sender?.name,...secretaryOptions },
+  } : undefined) : null;
   const imageCache = new Map();
   const imageJobs = new Map();
   const roomRegistry = mock && desktopSecret ? createRoomRegistry(roomsFile) : null;
   const agent = inbox?.agent;
   const providers = agent ? agentProviders ?? createProviders() : null;
-  const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat)) : null;
+  const secretary = inbox?.secretary;
+  const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat),{ secretary }) : null;
   const agentPage = agent ? readFileSync(new URL('./agent.html',import.meta.url),'utf8') : null;
+  const secretaryPage = secretary ? readFileSync(new URL('./secretary.html',import.meta.url),'utf8') : null;
+  const secretaryScript = secretary ? readFileSync(new URL('./secretary-ui.js',import.meta.url),'utf8') : null;
   let senderHeartbeat = null;
   const findRoom = (account,chat) => validRoom(account,chat)
     ? roomRegistry.snapshot().rooms.find(room => room.account === account && room.chatRef === chat) : undefined;
@@ -158,7 +165,6 @@ export function createWebhookServer({
     const room = findRoom(account,chat);
     return !!room?.enabled && room.name === name && room.kind === kind;
   };
-  const senderNames = createSenderNames(roomRegistry ? sendersFile : undefined);
   if (inboxFile && inbox) {
     senderNames.learn(inbox.rememberedNames());
     senderNames.learnLinks(inbox.rememberedLinks());
@@ -270,6 +276,34 @@ export function createWebhookServer({
       }
       if (method === 'GET' && url === '/health') return json(response, 200, { ok: true, mode });
       const path = url.split('?')[0];
+      if (secretary && method === 'GET' && path === '/secretary') {
+        response.writeHead(200, { 'content-type':'text/html; charset=utf-8','cache-control':'no-store',
+          'x-content-type-options':'nosniff','x-frame-options':'DENY' });
+        return response.end(secretaryPage);
+      }
+      if (secretary && method === 'GET' && path === '/secretary-ui.js') {
+        response.writeHead(200, { 'content-type':'text/javascript; charset=utf-8','cache-control':'no-store',
+          'x-content-type-options':'nosniff' });
+        return response.end(secretaryScript);
+      }
+      if (secretary && path === '/api/secretary' && ['GET','POST'].includes(method)) {
+        const filters = new URLSearchParams(url.split('?')[1]);
+        if (request.headers['sec-fetch-site'] === 'cross-site' || (request.headers.origin &&
+            request.headers.origin !== 'http://' + request.headers.host) ||
+            (method === 'POST' && request.headers['content-type']?.split(';')[0] !== 'application/json')) {
+          throw new HttpError(403,'เปิดหน้าเลขาจากเครื่องนี้');
+        }
+        const data=method==='POST' ? await readJson(request,undefined,undefined,730*1024)
+          : {account:filters.get('account'),chat:filters.get('chat')};
+        const room=data && findRoom(data.account,data.chat);
+        if (!room) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
+        const scoped={account:room.account,chat:room.chatRef,kind:room.kind};
+        if (method==='GET') return json(response,200,{...secretary.snapshot(scoped),
+          agentPolicy:agent.getPolicy(room.account,room.chatRef),sendEnabled:agent.allowSend,watched:room.enabled});
+        const result = await secretary.handle(scoped,data,agent);
+        if (data.action==='agent-draft') agentWorker.wake();
+        return json(response,200,result);
+      }
       if (agent && method === 'GET' && path === '/agent') {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
           'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY' });
@@ -521,7 +555,7 @@ export function createWebhookServer({
       }
       throw new HttpError(404, 'Not found');
     } catch (error) {
-      if (!(error instanceof HttpError)) console.error('Webhook request failed');
+      if (!(error instanceof HttpError) && !(error instanceof SecretaryError)) console.error('Webhook request failed');
       if (!response.headersSent && !response.destroyed) {
         json(response, error.status ?? 500, { error: error.status ? error.message : 'Internal server error' });
       }

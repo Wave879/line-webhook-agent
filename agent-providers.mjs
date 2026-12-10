@@ -47,7 +47,8 @@ function checkedResult(answer, context, { session, tools = [], citations = [] } 
 }
 
 function prompt(job, context) {
-  return JSON.stringify({ question: job.input, previousTurns: context.history, references: context.documents });
+  return JSON.stringify({ question: job.input, previousTurns: context.history, references: context.documents,
+    ...(context.facts?.length ? { roomFacts: context.facts } : {}) });
 }
 
 function runTool(name, args, context, used) {
@@ -211,6 +212,7 @@ export function createProviders(env = process.env, request = fetch) {
       }
       const result = await post(options.url,{ jobId: job.id, conversationKey: context.conversationKey,
         input: job.input, history: context.history, documents: context.documents,
+        ...(context.facts?.length ? { roomFacts: context.facts } : {}),
         permittedData: { room_message_count: context.messageCount } },options);
       return checkedResult(result.answer,context,{ citations: Array.isArray(result.citations) ? result.citations : [],
         tools: Array.isArray(result.tools) ? result.tools.filter(item => typeof item === 'string' && /^[a-z0-9_:-]{1,48}$/.test(item)) : [] });
@@ -218,7 +220,7 @@ export function createProviders(env = process.env, request = fetch) {
   };
 }
 
-export function startAgentWorker(store,providers,countMessages,{interval=350}={}) {
+export function startAgentWorker(store,providers,countMessages,{interval=350,secretary}={}) {
   const stopSignal = new AbortController();
   let running;
   let heartbeat = null;
@@ -230,8 +232,11 @@ export function startAgentWorker(store,providers,countMessages,{interval=350}={}
       const job = store.claimAi();
       if (!job) return;
       try {
-        const context = { ...store.context(job), messageCount: countMessages(job.account,job.chat) };
-        const result = await providers.run(job,context,stopSignal.signal);
+        const room={account:job.account,chat:job.chat,kind:job.kind};
+        const context = { ...store.context(job), messageCount: countMessages(job.account,job.chat), facts:secretary?.recall(room) };
+        const local = job.input.startsWith('เลขา ') ? await secretary?.answer(room,job.input) : null;
+        const result = local ? checkedResult(typeof local==='string'?local:local.answer,context,{tools:local.tools})
+          : await providers.run(job,context,stopSignal.signal);
         store.finishAi(job,result);
       } catch (issue) {
         store.failAi(job,issue.code ?? 'agent-failed',issue.retry === true);

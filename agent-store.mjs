@@ -67,6 +67,15 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
       error='agent-lease-expired',claimToken=NULL,leaseUntil=NULL,updatedAt=?,readyAt=?
       WHERE status='processing' AND leaseUntil<=?`).run(time,time,time);
   };
+  function retrieve(room,input) {
+    const wanted = terms(input);
+    return query('SELECT id,title,body FROM agent_documents WHERE room=? LIMIT 100').all(room)
+      .flatMap(doc => {
+        const titleScore = [...terms(doc.title)].filter(term => wanted.has(term)).length * 2;
+        return doc.body.split(/\n{2,}/u).flatMap(part => part.match(/[\s\S]{1,900}/gu) ?? [])
+          .map(text => ({ id:doc.id,title:doc.title,text,score:titleScore+[...terms(text)].filter(term=>wanted.has(term)).length }));
+      }).filter(doc=>doc.score>0).sort((a,b)=>b.score-a.score).slice(0,4).map(({score,...doc})=>doc);
+  }
 
   return {
     allowSend,
@@ -91,7 +100,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
         return policyFor(key);
       });
     },
-    enqueue(record, { live = false, forceDraft = false } = {}) {
+    enqueue(record, { live = false, forceDraft = false, tone } = {}) {
       if ((!live && !forceDraft) || record.origin !== 'line-desktop-mcp' || record.type !== 'text' ||
           record.sender?.own || !/^sender:[a-f0-9]{24}$/.test(record.sender?.id) ||
           record.sender.id === record.accountId || !validRoom(record.accountId,record.chat?.id) ||
@@ -106,8 +115,12 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
       const commanded = triggerPattern.test(text ?? '');
       const input = commanded ? text.replace(triggerPattern,'').trim() : text;
       if (!input || (!forceDraft && policy.trigger === 'command' && !commanded)) return 0;
+      const styles={ internal:'สุภาพและตรงประเด็นสำหรับเพื่อนร่วมงาน',
+        customer:'สุภาพสำหรับลูกค้า',executive:'สรุปสั้นสำหรับผู้บริหาร' };
+      const question = forceDraft && Object.hasOwn(styles,tone)
+        ? 'ช่วยร่างคำตอบในโทน'+styles[tone]+' จากข้อความนี้\n'+input : input;
       return enqueue.run(randomUUID(),key,record.accountId,record.chat.id,record.chat.name ?? '',
-        record.chat.kind,record.id,record.time,input.slice(0,4000),policy.provider,policy.version,
+        record.chat.kind,record.id,record.time,question.slice(0,4000),policy.provider,policy.version,
         Number(forceDraft),time,time,time).changes;
     },
     jobs(account,chat) {
@@ -137,17 +150,11 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
       const history = query(`SELECT input,answer,status FROM agent_jobs WHERE room=? AND seq<>?
         AND (eventTime,seq)<(?,?) AND answer IS NOT NULL
         ORDER BY eventTime DESC,seq DESC LIMIT 12`).all(job.room,job.seq,job.eventTime,job.seq).reverse();
-      const wanted = terms(job.input);
-      const documents = query('SELECT id,title,body FROM agent_documents WHERE room=? LIMIT 100').all(job.room)
-        .flatMap(doc => {
-          const titleScore = [...terms(doc.title)].filter(term => wanted.has(term)).length * 2;
-          return doc.body.split(/\n{2,}/u).flatMap(part => part.match(/[\s\S]{1,900}/gu) ?? [])
-            .map(text => ({ id: doc.id, title: doc.title, text, score: titleScore + [...terms(text)].filter(term => wanted.has(term)).length }));
-        }).filter(doc => doc.score > 0).sort((a,b) => b.score-a.score).slice(0,4)
-        .map(({ score, ...doc }) => doc);
+      const documents = retrieve(job.room,job.input);
       const session = query('SELECT session FROM agent_sessions WHERE room=? AND provider=?').get(job.room,job.provider)?.session;
       return { history, documents, session, conversationKey: createHash('sha256').update(job.room).digest('hex') };
     },
+    retrieve(account,chat,input) { return retrieve(scope(account,chat),input); },
     addDocument(account,chat,{title,body}) {
       if (typeof title !== 'string' || !title.trim() || title.length > 140 || typeof body !== 'string' ||
           !body.trim() || body.length > 60_000) throw new Error('invalid-document');

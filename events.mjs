@@ -44,6 +44,7 @@ export function desktopEvents(result) {
   }
   return result.messages.filter(message => result.includeOwn === true || message.senderRef !== result.ownSenderRef).map(message => {
     const media = message.media ?? {};
+    const links = linkedNames(message);
     // The reader only establishes these numeric media types. Retain unknown codes.
     const type = {
       0: typeof message.text === 'string' ? 'text' : 'unknown', 1: 'image', 7: 'sticker',
@@ -56,7 +57,8 @@ export function desktopEvents(result) {
       accountId: result.ownSenderRef,
       chat: { id: result.chatRef, kind: result.chatIdentity?.kind ?? 'unknown', name: result.chatName },
       sender: { id: message.senderRef ?? null, name: message.sender ?? null, own: message.senderRef === result.ownSenderRef },
-      linkedNames: linkedNames(message),
+      linkedNames: links,
+      ...(links.some(link => link.target === result.ownSenderRef) ? { mentionedAccount: true } : {}),
       content: {
         text: message.text ?? null, messageId: message.sourceMessageId ?? null,
         rawType: message.contentType ?? null, fileName: media.fileName ?? null,
