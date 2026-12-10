@@ -1,0 +1,562 @@
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { desktopEvents, lineEvent, linkedNames } from './events.mjs';
+import { createRoomRegistry } from './rooms.mjs';
+import { readDesktopImage } from './desktop-bridge.mjs';
+import { verifySticker } from './stickers.mjs';
+import { createSenderNames } from './senders.mjs';
+import { matchHistoryNames, parseExportedHistory } from './history-names.mjs';
+import { createInbox } from './inbox.mjs';
+import { validRoom } from './agent-store.mjs';
+import { createProviders, startAgentWorker } from './agent-providers.mjs';
+
+const maxBodyBytes = 256 * 1024;
+const replyUrl = 'https://api.line.me/v2/bot/message/reply';
+const mockSecret = 'local-demo-only';
+const eventLifetime = 24 * 60 * 60 * 1000;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function signature(body, secret) {
+  return createHmac('sha256', secret).update(body).digest('base64');
+}
+
+async function readJson(request, secret, signatureHeader = 'x-line-signature') {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size <= maxBodyBytes) chunks.push(chunk);
+  }
+  if (size > maxBodyBytes) throw new HttpError(413, 'Request body too large');
+  const body = Buffer.concat(chunks);
+
+  if (secret) {
+    const header = request.headers[signatureHeader];
+    const expected = Buffer.from(signature(body, secret));
+    const received = Buffer.from(typeof header === 'string' ? header : '');
+    if (received.length !== expected.length || !timingSafeEqual(received, expected)) {
+      throw new HttpError(401, 'Invalid LINE signature');
+    }
+  }
+
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
+}
+
+function json(response, status, body) {
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(JSON.stringify(body));
+}
+
+function replyFor(event) {
+  if (event.source?.type !== 'user' || event.mode === 'standby' ||
+      typeof event.replyToken !== 'string' || !event.replyToken) return null;
+  if (event.type === 'follow') return 'สวัสดีครับ ขอบคุณที่เพิ่มเพื่อน!';
+  if (event.type !== 'message' || event.message?.type !== 'text') return null;
+  return 'ได้รับข้อความแล้ว: ' + event.message.text.slice(0, 4900).replace(/[\uD800-\uDBFF]$/u, '');
+}
+
+function mockPayload(sample) {
+  const { scenario, text, chat = 'direct', messageType = 'text' } = sample ?? {};
+  const scenarios = ['message', 'follow', 'verify', 'invalid-signature'];
+  if (!scenarios.includes(scenario)) throw new HttpError(400, 'Unknown scenario');
+  if (!['direct', 'group', 'room'].includes(chat)) throw new HttpError(400, 'Unknown chat type');
+  const payload = { destination: 'U' + '0'.repeat(32), events: [] };
+  if (scenario === 'verify') return payload;
+  const event = {
+    type: scenario === 'follow' ? 'follow' : 'message',
+    webhookEventId: randomUUID(),
+    deliveryContext: { isRedelivery: false },
+    timestamp: Date.now(),
+    mode: 'active',
+    source: { type: 'user', userId: 'U' + '1'.repeat(32) },
+    replyToken: randomUUID().replaceAll('-', ''),
+  };
+  if (event.type === 'message') {
+    if (chat === 'group') Object.assign(event.source, { type: 'group', groupId: 'C' + '2'.repeat(32) });
+    if (chat === 'room') Object.assign(event.source, { type: 'room', roomId: 'R' + '3'.repeat(32) });
+    const mediaExamples = {
+      image: { contentProvider: { type: 'line' } },
+      file: { fileName: 'ใบเสนอราคา.pdf', fileSize: 245760 },
+      sticker: { packageId: '446', stickerId: '1988' },
+      audio: { duration: 3500, contentProvider: { type: 'line' } },
+      video: { duration: 12000, contentProvider: { type: 'line' } },
+      location: { latitude: 13.7563, longitude: 100.5018, address: 'กรุงเทพมหานคร' },
+    };
+    if (messageType !== 'text' && !Object.hasOwn(mediaExamples, messageType)) {
+      throw new HttpError(400, 'Unknown message type');
+    }
+    if (messageType === 'text' && (typeof text !== 'string' || !text.trim() || text.length > 1000)) {
+      throw new HttpError(400, 'กรอกข้อความ 1–1,000 ตัวอักษร');
+    }
+    event.message = {
+      id: String(Date.now()), type: messageType,
+      ...(messageType === 'text' ? { text } : mediaExamples[messageType]),
+    };
+  }
+  payload.events.push(event);
+  return payload;
+}
+
+export function createWebhookServer({
+  secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
+  parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow,
+} = {}) {
+  if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
+  const mock = mode === 'mock';
+  const profileOnly = mode === 'line-profile';
+  if (!mock && (!secret || !accessToken)) {
+    throw new Error('Set LINE_CHANNEL_SECRET and LINE_CHANNEL_ACCESS_TOKEN for ' + mode);
+  }
+  if (profileOnly && profileGroupId && !/^C[\da-f]{32}$/i.test(profileGroupId)) {
+    throw new Error('LINE_PROFILE_GROUP_ID must be a Messaging API group ID');
+  }
+  const channelSecret = mock ? mockSecret : secret;
+  const demoPage = mock ? readFileSync(new URL('./index.html', import.meta.url), 'utf8') : null;
+  const desktopPage = mock && desktopSecret ? demoPage
+    .replace(/<!-- simulator:start -->[\s\S]*?<!-- simulator:end -->/, '')
+    .replaceAll('LINE Webhook Simulator', 'LINE WEBHOOK LOG') : null;
+  const pageNav = current => '<nav class="page-nav" aria-label="หน้าหลัก">' +
+    '<a href="/"' + (current === '/' ? ' aria-current="page"' : '') + '>หน้า Log</a>' +
+    '<a href="/chats"' + (current === '/chats' ? ' aria-current="page"' : '') + '>ตรวจแชตและกลุ่ม</a>' +
+    '<a href="/agent">Agent</a></nav>';
+  const simulatorPage = demoPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '');
+  const homePage = desktopPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '')
+    .replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/, pageNav('/')) ?? simulatorPage;
+  const chatsPage = desktopPage?.replace(/<!-- inbox:start -->[\s\S]*?<!-- inbox:end -->/, '')
+    .replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/, pageNav('/chats'))
+    .replace('<title>LINE WEBHOOK LOG</title>', '<title>ตรวจแชตและกลุ่ม | LINE WEBHOOK LOG</title>');
+  const pending = new Set();
+  const processed = new Map();
+  const inbox = mock ? createInbox(inboxFile, desktopSecret ? { allowSend: agentAllowSend, now: agentNow } : undefined) : null;
+  const imageCache = new Map();
+  const imageJobs = new Map();
+  const roomRegistry = mock && desktopSecret ? createRoomRegistry(roomsFile) : null;
+  const agent = inbox?.agent;
+  const providers = agent ? agentProviders ?? createProviders() : null;
+  const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat)) : null;
+  const agentPage = agent ? readFileSync(new URL('./agent.html',import.meta.url),'utf8') : null;
+  let senderHeartbeat = null;
+  const findRoom = (account,chat) => validRoom(account,chat)
+    ? roomRegistry.snapshot().rooms.find(room => room.account === account && room.chatRef === chat) : undefined;
+  const isWatched = (account,chat,name,kind) => {
+    const room = findRoom(account,chat);
+    return !!room?.enabled && room.name === name && room.kind === kind;
+  };
+  const senderNames = createSenderNames(roomRegistry ? sendersFile : undefined);
+  if (inboxFile && inbox) {
+    senderNames.learn(inbox.rememberedNames());
+    senderNames.learnLinks(inbox.rememberedLinks());
+  }
+
+  async function inboxImage(url, request, response) {
+    if (request.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'เปิดรูปจากหน้าเว็บในเครื่อง');
+    const ref = new URLSearchParams(url.slice('/media?'.length));
+    const event = inbox.event(ref.get('account'), ref.get('chat'), ref.get('id'));
+    if (event?.type !== 'image') throw new HttpError(404, 'ไม่พบรายการรูปภาพนี้');
+    const key = JSON.stringify([event.accountId, event.chat.id, event.id]);
+    let image = imageCache.get(key);
+    if (!image) {
+      if (!imageJobs.has(key)) {
+        if (imageJobs.size >= 2) throw new HttpError(503, 'กำลังเปิดรูปอื่นอยู่ ลองใหม่อีกครั้ง');
+        imageJobs.set(key, Promise.resolve().then(() => loadImage(event)).finally(() => imageJobs.delete(key)));
+      }
+      try {
+        image = await imageJobs.get(key);
+      } catch {
+        throw new HttpError(502, 'อ่านรูปจาก LINE Desktop ไม่สำเร็จ ลองใหม่อีกครั้ง');
+      }
+      if (!image?.bytes.length || !['image/png', 'image/jpeg'].includes(image.mimeType)) {
+        throw new HttpError(404, 'ยังไม่มีรูปที่เปิดได้ในแคช LINE Desktop');
+      }
+      if (image.bytes.length <= 3 * 1024 * 1024) {
+        imageCache.set(key, image);
+        if (imageCache.size > 8) imageCache.delete(imageCache.keys().next().value);
+      }
+    }
+    response.writeHead(200, {
+      'content-type': image.mimeType, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    });
+    response.end(image.bytes);
+  }
+
+  function dispatch(records) {
+    if (!onEvent) return;
+    for (const record of records) {
+      Promise.resolve().then(() => onEvent(record)).catch(() => console.error('Event integration failed'));
+    }
+  }
+
+  async function lookUpGroupSender(record) {
+    const { chat, sender } = record;
+    if (chat.kind !== 'group' || !/^C[\da-f]{32}$/i.test(chat.id) ||
+        (profileGroupId && chat.id !== profileGroupId)) return;
+    if (!/^U[\da-f]{32}$/i.test(sender.id)) {
+      dispatch([{ ...record, profileStatus: 'missing-user-id' }]);
+      return;
+    }
+    let profileStatus = 'request-failed';
+    try {
+      const result = await fetch(`https://api.line.me/v2/bot/group/${chat.id}/member/${sender.id}`, {
+        method: 'GET',
+        headers: { authorization: 'Bearer ' + accessToken },
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (result.ok) {
+        const profile = await result.json();
+        if (profile?.userId === sender.id && typeof profile.displayName === 'string' && profile.displayName.trim()) {
+          sender.name = profile.displayName.trim();
+        }
+        profileStatus = sender.name ? 'found' : 'unverified-profile';
+      } else {
+        profileStatus = 'http-' + result.status;
+        await result.body?.cancel();
+      }
+    } catch {
+      // Report lookup failures locally so the operator can diagnose the test.
+    }
+    dispatch([{ ...record, profileStatus }]);
+  }
+
+  async function sendReply(event, text) {
+    const id = event.webhookEventId;
+    const now = Date.now();
+    if (id && (pending.has(id) || processed.get(id) > now)) return;
+    if (id) pending.add(id);
+    try {
+      const result = await fetch(replyUrl, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + accessToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ replyToken: event.replyToken, messages: [{ type: 'text', text }] }),
+        signal: AbortSignal.timeout(5000),
+      });
+      await result.body?.cancel();
+      if (!result.ok) {
+        console.error('LINE reply failed (HTTP %d)', result.status);
+        return;
+      }
+      if (id) {
+        processed.set(id, now + eventLifetime);
+        while (processed.size > 10000) processed.delete(processed.keys().next().value);
+      }
+    } catch {
+      console.error('LINE reply could not be delivered');
+    } finally {
+      if (id) pending.delete(id);
+    }
+  }
+
+  const server = createServer({ requestTimeout: 15000 }, async (request, response) => {
+    try {
+      const { method, url } = request;
+      if (mock && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(request.headers.host ?? '')) {
+        throw new HttpError(403, 'Simulator requires a localhost address');
+      }
+      if (method === 'GET' && url === '/health') return json(response, 200, { ok: true, mode });
+      const path = url.split('?')[0];
+      if (agent && method === 'GET' && path === '/agent') {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY' });
+        return response.end(agentPage);
+      }
+      if (agent && path === '/api/agent/outbox' && method === 'POST') {
+        const data = await readJson(request,desktopSecret,'x-desktop-signature');
+        if (data?.action === 'claim') {
+          if (agent.allowSend) senderHeartbeat = Date.now();
+          return json(response,200,{ job: agent.claimSend(isWatched) });
+        }
+        if (data?.action === 'receipt' && agent.finishSend(data)) return json(response,200,{ ok: true });
+        throw new HttpError(409,'Invalid or stale outbound receipt');
+      }
+      if (agent && path === '/api/agent' && method === 'GET') {
+        const filters = new URLSearchParams(url.split('?')[1]);
+        const account = filters.get('account'), chat = filters.get('chat');
+        if ((account || chat) && !findRoom(account,chat)) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
+        return json(response,200,{ providers: providers.available, allowSend: agent.allowSend,
+          health: { ...agentWorker.health(), senderHeartbeat }, status: agent.status(), ...(account && chat ? {
+            policy: agent.getPolicy(account,chat), jobs: agent.jobs(account,chat), documents: agent.documents(account,chat),
+          } : {}) });
+      }
+      if (agent && path === '/api/agent' && method === 'POST') {
+        if (request.headers['sec-fetch-site'] === 'cross-site' || (request.headers.origin &&
+            request.headers.origin !== 'http://' + request.headers.host) ||
+            request.headers['content-type']?.split(';')[0] !== 'application/json') {
+          throw new HttpError(403,'เปิดหน้า Agent จากเครื่องนี้');
+        }
+        const data = await readJson(request);
+        if (!data || !findRoom(data.account,data.chat)) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
+        const { account,chat } = data;
+        switch (data.action) {
+          case 'policy': {
+            if (!Object.hasOwn(providers.available,data.provider) || (data.mode !== 'off' && !providers.available[data.provider])) {
+              throw new HttpError(400,'ตัวประมวลผล AI ยังไม่พร้อม');
+            }
+            try {
+              return json(response,200,{ policy: agent.configure(account,chat,data) });
+            } catch (error) {
+              if (error.message !== 'invalid-policy') throw error;
+              throw new HttpError(400,'การตั้งค่าห้องไม่ถูกต้อง');
+            }
+          }
+          case 'add-document': {
+            try {
+              return json(response,201,{ id: agent.addDocument(account,chat,data) });
+            } catch (error) {
+              if (!['invalid-document','document-limit'].includes(error.message)) throw error;
+              throw new HttpError(400,'เอกสารไม่ครบหรือห้องมีเอกสารเต็มแล้ว');
+            }
+          }
+          case 'remove-document':
+            if (typeof data.id === 'string' && agent.removeDocument(account,chat,data.id)) return json(response,200,{ ok: true });
+            break;
+          case 'draft': {
+            const event = typeof data.eventId === 'string' ? inbox.event(account,chat,data.eventId) : null;
+            if (event && agent.enqueue(event,{ forceDraft: true })) {
+              agentWorker.wake();
+              return json(response,202,{ ok: true });
+            }
+            break;
+          }
+          case 'approve':
+            if (typeof data.id === 'string' && agent.approve(data.id,account,chat)) return json(response,200,{ ok: true });
+            break;
+          case 'resolve-send':
+            if (typeof data.id === 'string' && agent.resolveSend(data.id,account,chat,data.recorded)) return json(response,200,{ ok: true });
+            break;
+        }
+        throw new HttpError(409,'ทำรายการไม่ได้จากสถานะปัจจุบัน');
+      }
+      if (mock && method === 'GET' && (url === '/events' || url?.startsWith('/events?'))) {
+        const filters = new URLSearchParams(url.split('?')[1]);
+        const account = filters.get('account');
+        const chat = filters.get('chat');
+        const token = filters.get('before')?.split('.').map(Number);
+        const before = token?.length === 2 && token.every(Number.isSafeInteger) ? token : undefined;
+        const page = inbox.page({ account, chat, before, limit: account && chat ? 100 : 200 });
+        return json(response, 200, {
+          events: page.events.map(record => {
+            const display = senderNames.display(record);
+            const agentJob = record.id && validRoom(record.accountId,record.chat.id)
+              ? agent?.event(record.accountId,record.chat.id,record.id) : null;
+            return agentJob ? { ...display, agent: agentJob } : display;
+          }),
+          next: account && chat && page.next ? page.next.join('.') : null,
+        });
+      }
+      if (roomRegistry && method === 'POST' && url === '/senders/history') {
+        if (request.headers['sec-fetch-site'] === 'cross-site' ||
+            request.headers['content-type']?.split(';')[0] !== 'application/json') {
+          throw new HttpError(403, 'เปิดหน้า log จากเครื่องนี้');
+        }
+        const data = await readJson(request);
+        if (typeof data?.text !== 'string' || !data.text.trim() ||
+            typeof data.timezone !== 'string' || typeof data.account !== 'string' || typeof data.chat !== 'string') {
+          throw new HttpError(400, 'ต้องเลือกห้องและไฟล์ TXT ที่ต้องการตรวจ');
+        }
+        let parsed;
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: data.timezone });
+          parsed = await parseHistory(data.text);
+        } catch {
+          throw new HttpError(400, 'อ่านไฟล์ประวัติ LINE ไม่สำเร็จ');
+        }
+        const records = inbox.page({ account: data.account, chat: data.chat, limit: 4000 }).events;
+        const candidates = matchHistoryNames(records.map(record => senderNames.display(record)), parsed.messages, data);
+        return json(response, 200, { candidates, parsedCount: parsed.messages.length });
+      }
+      if (roomRegistry && method === 'POST' && url === '/senders/alias') {
+        if (request.headers['sec-fetch-site'] === 'cross-site' ||
+            request.headers['content-type']?.split(';')[0] !== 'application/json') {
+          throw new HttpError(403, 'เปิดหน้า log จากเครื่องนี้');
+        }
+        const data = await readJson(request);
+        const record = typeof data?.account === 'string' && typeof data.sender === 'string'
+          ? inbox.sender(data.account, data.sender) : null;
+        if (!record || !senderNames.setAlias(record, data.alias)) throw new HttpError(400, 'แก้ชื่อผู้ส่งไม่ได้');
+        return json(response, 200, { ok: true });
+      }
+      if (mock && method === 'GET' && url?.startsWith('/sticker/check?')) {
+        if (request.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'ตรวจรหัสจากหน้าเว็บในเครื่อง');
+        const ids = new URLSearchParams(url.slice('/sticker/check?'.length));
+        const verified = await verifySticker(ids.get('package'), ids.get('sticker'));
+        if (!verified) throw new HttpError(400, 'รหัสสติกเกอร์ไม่ครบหรือไม่ถูกต้อง');
+        return json(response, 200, verified);
+      }
+      if (roomRegistry && method === 'GET' && url?.startsWith('/media?')) {
+        return await inboxImage(url, request, response);
+      }
+      if (roomRegistry && url === '/rooms') {
+        if (method === 'GET') return json(response, 200, roomRegistry.snapshot());
+        if (method === 'POST') {
+          if (request.headers['sec-fetch-site'] === 'cross-site' ||
+              request.headers['content-type']?.split(';')[0] !== 'application/json') {
+            throw new HttpError(403, 'Open the LINE inbox locally');
+          }
+          if (!roomRegistry.configure(await readJson(request))) throw new HttpError(400, 'Invalid room change');
+          return json(response, 200, roomRegistry.snapshot());
+        }
+      }
+      if (roomRegistry && method === 'POST' && url === '/rooms/bridge') {
+        const body = await readJson(request, desktopSecret, 'x-desktop-signature');
+        return json(response, 200, roomRegistry.update(body));
+      }
+      if (roomRegistry && method === 'POST' && url === '/senders/evidence') {
+        const body = await readJson(request, desktopSecret, 'x-desktop-signature');
+        const room = roomRegistry.snapshot().rooms.find(item => item.enabled &&
+          item.account === body?.account && item.chatRef === body?.chat);
+        if (!room || !Array.isArray(body.rows) || body.rows.length > 100) throw new HttpError(400, 'Invalid sender evidence scope');
+        const links = body.rows.flatMap(row => linkedNames(row).map(link => ({
+          ...link, source: link.source === 'mention' ? 'history-mention' : link.source,
+          account: room.account, author: row.senderRef,
+        })));
+        inbox.saveLinks(links);
+        senderNames.learnLinks(links);
+        return json(response, 200, { accepted: links.length });
+      }
+      if (mock && method === 'GET' && (url === '/' || url === '/simulator' || (url === '/chats' && chatsPage))) {
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return response.end(url === '/chats' ? chatsPage : url === '/' ? homePage : simulatorPage);
+      }
+      if (mock && method === 'GET' && url === '/fonts/PixelifySans.ttf') {
+        response.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'public, max-age=86400' });
+        return response.end(readFileSync(new URL('./fonts/PixelifySans.ttf', import.meta.url)));
+      }
+      if (mock && method === 'POST' && url === '/simulate') {
+        if (request.headers['sec-fetch-site'] === 'cross-site') {
+          throw new HttpError(403, 'Open the simulator locally');
+        }
+        const sample = await readJson(request);
+        const payload = mockPayload(sample);
+        const body = JSON.stringify(payload);
+        const port = request.socket.localPort;
+        const webhook = await fetch('http://127.0.0.1:' + port + '/webhook', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-line-signature': sample.scenario === 'invalid-signature'
+              ? 'invalid' : signature(body, channelSecret),
+          },
+          body,
+          signal: AbortSignal.timeout(5000),
+        });
+        return json(response, 200, {
+          webhookStatus: webhook.status,
+          response: await webhook.json(),
+          payload,
+        });
+      }
+      if (method === 'POST' && url === '/webhook') {
+        if (request.headers['x-desktop-signature'] !== undefined) {
+          if (!mock || !desktopSecret) throw new HttpError(404, 'Desktop bridge is disabled');
+          const body = await readJson(request, desktopSecret, 'x-desktop-signature');
+          let normalized;
+          try {
+            normalized = desktopEvents(body);
+          } catch {
+            throw new HttpError(400, 'Invalid LINE Desktop MCP result');
+          }
+          const room = findRoom(body.ownSenderRef,body.chatRef);
+          const accepted = inbox.save(normalized, { live: body.delivery === 'live' && !!room?.enabled &&
+            room.name === body.chatName && room.kind === body.chatIdentity?.kind });
+          senderNames.learn(normalized);
+          senderNames.learnLinks(normalized.flatMap(record => (record.linkedNames ?? []).map(link => ({
+            ...link, account: record.accountId, author: record.sender.id,
+          }))));
+          roomRegistry.received(body, normalized);
+          agentWorker.wake();
+          return json(response, 200, { ok: true, accepted, received: normalized.length });
+        }
+        const payload = await readJson(request, channelSecret);
+        if (!Array.isArray(payload?.events) || payload.events.some(event => (
+          !event || typeof event !== 'object' || typeof event.type !== 'string' ||
+          (event.type === 'message' && event.message?.type === 'text' && typeof event.message.text !== 'string')
+        ))) {
+          throw new HttpError(400, 'Invalid events array');
+        }
+        if (profileOnly) {
+          json(response, 200, { ok: true });
+          for (const event of payload.events) {
+            if (event.type === 'message') void lookUpGroupSender(lineEvent(payload.destination, event, 'line-oa'));
+          }
+          return;
+        }
+        const replies = [];
+        for (const event of payload.events) {
+          const text = replyFor(event);
+          if (text) replies.push({ event, text });
+        }
+        const normalized = payload.events.map(event => lineEvent(payload.destination, event, mock ? 'line-simulator' : 'line-oa'));
+        if (mock) {
+          inbox.save(normalized);
+          return json(response, 200, {
+            ok: true,
+            received: payload.events.length,
+            events: normalized,
+            replies: replies.map(({ event, text }) => ({
+              userId: event.source.userId,
+              messages: [{ type: 'text', text }],
+            })),
+          });
+        }
+        json(response, 200, { ok: true });
+        dispatch(normalized);
+        for (const { event, text } of replies) void sendReply(event, text);
+        return;
+      }
+      throw new HttpError(404, 'Not found');
+    } catch (error) {
+      if (!(error instanceof HttpError)) console.error('Webhook request failed');
+      if (!response.headersSent && !response.destroyed) {
+        json(response, error.status ?? 500, { error: error.status ? error.message : 'Internal server error' });
+      }
+    }
+  });
+  if (inbox) server.once('close', () => {
+    if (agentWorker) void agentWorker.stop().then(() => inbox.close());
+    else inbox.close();
+  });
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const mode = process.env.MODE ?? 'mock';
+  const port = Number(process.env.PORT ?? (mode === 'line-profile' ? 3035 : 3000));
+  const host = mode === 'mock' ? '127.0.0.1' : process.env.HOST ?? '127.0.0.1';
+  const server = createWebhookServer({
+    mode,
+    secret: process.env.LINE_CHANNEL_SECRET,
+    accessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN,
+    desktopSecret: process.env.LINE_DESKTOP_BRIDGE_SECRET,
+    roomsFile: process.env.LINE_DESKTOP_ROOMS_FILE,
+    sendersFile: process.env.LINE_DESKTOP_SENDERS_FILE,
+    inboxFile: process.env.LINE_DESKTOP_INBOX_FILE,
+    profileGroupId: process.env.LINE_PROFILE_GROUP_ID,
+    agentAllowSend: process.env.LINE_AGENT_ALLOW_SEND === '1',
+    onEvent: mode === 'line-profile' ? record => {
+      console.log(JSON.stringify({
+        status: record.profileStatus,
+        messageId: record.content.messageId,
+        displayName: record.sender.name,
+      }));
+    } : undefined,
+  });
+  server.listen(port, host, () => {
+    console.log('LINE webhook (%s) listening at http://%s:%d', mode, host, server.address().port);
+  });
+}

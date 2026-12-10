@@ -1,0 +1,31 @@
+# LINE Webhook Agent
+
+เว็บ Log และระบบคิว AI สำหรับบัญชี LINE ส่วนตัว ใช้ LINE Desktop ที่ล็อกอินอยู่บน Windows และ LINE Desktop MCP ส่งเหตุการณ์แบบลงลายเซ็นเข้า `/webhook` เก็บใน SQLite แล้วเลือกผู้ประมวลผลรายห้อง โหมดเริ่มต้นเก็บ Log อย่างเดียว
+
+```text
+LINE Desktop → MCP bridge → /webhook → Inbox + คิวถาวร
+                                           ↓
+                            OpenBot / n8n / Dify / OpenAI / Ollama
+                                           ↓
+                                ร่างใน Log → คิวส่งแบบเลือกเปิด
+```
+
+| หน้า | ใช้ทำอะไร |
+| --- | --- |
+| `/` | ดูและกรองเหตุการณ์ตามห้อง ผู้ส่ง และชนิดข้อความ พร้อมสถานะหรือร่างจาก Agent |
+| `/chats` | จัดการ Watch แยกจากสิทธิ์ตอบ และดูว่าสถานะเข้าฮุกของแต่ละห้อง |
+| `/agent` | เลือก AI รายห้อง ตั้งโหมด อ่านคิว เพิ่มเอกสาร และตรวจร่าง |
+| `/health` | ตรวจว่าเซิร์ฟเวอร์ตอบสนอง |
+
+## เริ่มใช้งาน
+
+- **ติดตั้งจริง** ใช้ [DEPLOY.md](DEPLOY.md) สำหรับ Windows และ [AGENT.md](AGENT.md) สำหรับตัวประมวลผล AI กับการทำงานรายห้อง
+- **ส่งให้ AI ช่วยขึ้นเซิร์ฟเวอร์** ใช้ [AI_HANDOFF.md](AI_HANDOFF.md) พร้อมให้ AI อ่าน [AGENTS.md](AGENTS.md) ใน checkout
+- **ทดสอบแบบไม่ต้องมี LINE หรือ API key** ใช้ Node.js 24 แล้วรัน `npm test` ไม่มี dependency ของแอปที่ต้องติดตั้งเพิ่ม
+- **เปิดตัวจำลองโดยไม่มี LINE Desktop** ใช้ `npm start` แล้วเปิด [localhost:3000](http://127.0.0.1:3000/)
+
+ตัวอ่านจริงใช้ [LINE Desktop MCP v3.3.9](https://github.com/bensonmaxai/line-desktop-mcp/releases/tag/v3.3.9) ซึ่งติดตั้งแยกตาม [คู่มือ Windows ของ upstream](https://github.com/bensonmaxai/line-desktop-mcp/blob/v3.3.9/docs/quickstart-windows.md) หากต้องการอ่านรหัสสติกเกอร์เพิ่ม `prepare-sticker-mcp.ps1` สร้างสำเนาตัวอ่านที่มีการปรับเฉพาะ metadata โดยคง checkout ต้นทางไว้
+
+รุ่นที่ทดสอบกับ OpenBot ใช้ `openbot-cli run` รับคำตอบจาก Agent จริงด้วยข้อมูลสมมติใน Log แยก ทดสอบความจำ ค้นเอกสาร และเครื่องมืออ่านจำนวนข้อความ คิวส่งมีการทดสอบแบบจำลอง ฝั่งส่ง LINE จริงต้องเปิดโดยผู้ดูแลภายหลัง คลังความรู้ในแอปใช้การค้นตามคำ ส่วนการค้นเชิงความหมายทำผ่านระบบภายนอกได้
+
+ข้อมูลแชต ฐาน SQLite รายชื่อห้อง ไฟล์ตั้งค่าเฉพาะเครื่อง และโทเคนเก็บไว้นอก Git ฟอนต์ Pixelify Sans ใช้ตาม [SIL Open Font License](fonts/OFL.txt)

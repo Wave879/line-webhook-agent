@@ -1,0 +1,72 @@
+# ติดตั้ง LINE Webhook Agent บนเซิร์ฟเวอร์
+
+## เลือกโครงสร้าง
+
+| เครื่อง | ใช้กับอะไร |
+| --- | --- |
+| **Windows เครื่องเดียว** | รูปแบบแนะนำและใกล้กับที่ทดสอบ ใช้ LINE Desktop ที่ล็อกอินอยู่, MCP bridge, Webhook, SQLite และ OpenBot CLI ภายใต้บัญชี Windows เดียวกัน |
+| **Windows + เซิร์ฟเวอร์ Linux** | ให้ Windows อ่านและส่ง LINE ส่วน Linux เก็บ Webhook, SQLite และเรียก AI ผ่าน HTTP ใช้ tunnel ที่รับรองตัวตนเพื่อเชื่อม loopback ทั้งสองฝั่ง รูปแบบแยกเครื่องเป็นแผนติดตั้งที่ยังไม่ได้ทดสอบกับเซิร์ฟเวอร์จริง |
+
+เซิร์ฟเวอร์ฝั่งบัญชีส่วนตัวออกแบบให้ฟังบน loopback หากต้องเปิดหน้า Log จากอีกเครื่อง ใช้ SSH port forwarding หรือช่องทาง admin ที่จำกัดสิทธิ์ หน้า Log และหน้า Agent แสดงประวัติและรับคำสั่งจัดการห้อง จึงควรเปิดให้ผู้ดูแลที่ได้รับอนุญาตเท่านั้น
+
+## Windows เครื่องเดียว
+
+1. เตรียม Node.js 24 x64 และ PowerShell 7 ติดตั้ง LINE Desktop แล้วล็อกอินในเซสชัน Windows ที่จะเปิด Watch
+2. ติดตั้ง [bensonmaxai/line-desktop-mcp v3.3.9](https://github.com/bensonmaxai/line-desktop-mcp/releases/tag/v3.3.9) แยกจาก repo นี้ ตาม [คู่มือ runtime](https://github.com/bensonmaxai/line-desktop-mcp/blob/v3.3.9/docs/quickstart-windows.md) ต้องมี Python x64 พร้อม dependency ของ upstream และ SQLite3MC DLL รุ่นที่กำหนด
+3. โคลน repo ไปยังไดเรกทอรีแอป แล้วเตรียมไดเรกทอรีข้อมูลถาวรนอก checkout ถ้าย้ายระบบเดิม ให้นำ `line-log.sqlite`, `line-desktop-rooms.json` และ `line-desktop-sender-aliases.json` ไปผ่านช่องทางส่วนตัว หยุดตัวเขียนฐานข้อมูลเดิมก่อนคัดลอกหรือใช้ SQLite online backup หากบริการยังเปิดอยู่
+4. เปิด PowerShell ด้วยบัญชีเดียวกับ LINE Desktop ตรวจ `npm test` แล้วรันตัวเฝ้าบริการโดยใส่เส้นทางจริง
+
+```powershell
+.\run-line-agent.ps1 -McpDir 'C:\Tools\line-desktop-mcp' -Node 'node' -Python 'C:\Tools\line-desktop-mcp\.venv\Scripts\python.exe' -SqliteDll 'C:\Tools\sqlite3mc_x64.dll' -DataDir 'C:\ServiceData\line-webhook' -Port 3034
+```
+
+ตัวเฝ้าบริการเปิดเซิร์ฟเวอร์, Watch และตัวอ่านย้อนหลัง ใช้ secret ภายในร่วมกันและเก็บ Log โปรเซสใน `agent-runtime` ใต้ DataDir หากต้องการเริ่มหลังรีบูต ให้ Task Scheduler เรียกสคริปต์เมื่อบัญชี Windows นี้ล็อกอิน และกำหนดให้รันในเซสชันของผู้ใช้ที่มี LINE Desktop ตรวจทั้งพฤติกรรมหลังล็อกหน้าจอและหลังล็อกอินใหม่บนเครื่องปลายทาง
+
+## เชื่อม OpenBot ในโหมดร่าง
+
+1. ใน OpenBot เปิด **Permissions → Local scripts** สำหรับ Agent ที่จะใช้ แล้วตรวจด้วย CLI จากบัญชี Windows เดียวกัน
+
+```powershell
+$env:OPENBOT_CLI_PATH = Join-Path $env:LOCALAPPDATA 'Programs\OpenBot\resources\cli\openbot-cli.mjs'
+node $env:OPENBOT_CLI_PATH list
+```
+
+2. เรียก `GET /rooms` ผ่าน localhost เพื่ออ่าน `account` และ `chatRef` ของห้องที่ผู้ดูแลเลือก แล้วตั้ง `OPENBOT_AGENT_BINDINGS` ก่อนเริ่มตัวเฝ้าบริการ ตัวอย่างต่อไปนี้เป็นค่าตัวอย่าง ต้องเปลี่ยนเป็นรหัสจริงบนเครื่องปลายทาง
+
+```powershell
+$env:OPENBOT_AGENT_BINDINGS = @'
+[
+  {
+    "account": "sender:aaaaaaaaaaaaaaaaaaaaaaaa",
+    "chat": "chat:bbbbbbbbbbbbbbbbbbbbbbbb",
+    "agent": "agent-id-from-openbot-cli-list"
+  }
+]
+'@
+```
+
+3. เปิด [หน้า Agent](http://127.0.0.1:3034/agent) เลือกห้องที่เปิด Watch แล้วเลือก OpenBot, **ทำร่าง**, และตัวเรียก `/ai` ทดสอบด้วยข้อความสมมติ ผู้ให้บริการแสดงพร้อมเมื่อ CLI และช่องทาง local automation ใช้ได้ ถ้าไม่ได้ใช้ OpenBot เลือกปลายทาง HTTP จาก [AGENT.md](AGENT.md) เช่น n8n หรือ Dify และเก็บ credential ใน environment ของบริการ
+
+การสนทนาใน OpenBot เป็นของแต่ละ Agent จึงใช้ Agent คนละตัวต่อห้องจริง ลิงก์แชร์เทมเพลตของ OpenBot ใช้เพิ่ม Agent ส่วน runtime ใช้ ID จาก `openbot-cli list` โดยตรง
+
+## ตัวเลือกแยก Windows กับ Linux
+
+บน Linux ให้ Node.js 24 รัน `node server.mjs` ด้วย `MODE=mock`, `PORT=3034`, `LINE_DESKTOP_BRIDGE_SECRET` และพาธสัมบูรณ์ `LINE_DESKTOP_INBOX_FILE`, `LINE_DESKTOP_ROOMS_FILE`, `LINE_DESKTOP_SENDERS_FILE` ที่เป็นของ service user ให้สิทธิ์อ่านเขียนเฉพาะบริการนั้น ตั้งค่า AI แบบ HTTP ด้วย environment ของบริการ และตั้ง `LINE_AGENT_ALLOW_SEND=0` ระหว่างทดสอบ
+
+บน Windows ที่ล็อกอิน LINE ให้สร้าง SSH tunnel ไปยังเซิร์ฟเวอร์ที่เชื่อถือได้
+
+```powershell
+ssh -N -L 13034:127.0.0.1:3034 user@your-server
+```
+
+ใน PowerShell อีกหน้าตั้ง `PORT=13034`, ตั้งค่า `LINE_MCP_DIR`, `LINE_MCP_NODE`, `LINE_MCP_PYTHON`, `LINE_MCP_SQLITE3MC_DLL` ของ Windows และตั้ง `LINE_DESKTOP_BRIDGE_SECRET` ให้ตรงกับฝั่งเซิร์ฟเวอร์จาก secret store แล้วรัน `node desktop-bridge.mjs --manage` กับ `--backfill` แยกโปรเซส UI ผ่าน tunnel เปิดที่ `http://127.0.0.1:13034/` ตัวเชื่อม OpenBot แบบ CLI ทำงานบนโฮสต์ที่มี OpenBot และเซสชัน Local scripts หาก Webhook อยู่คนละเครื่อง ให้ใช้ HTTP adapter ที่มีการรับรองตัวตนหรือเลือก n8n/Dify
+
+## เกณฑ์ตรวจรับและอัปเดต
+
+- `npm test` ผ่านทั้งชุด และ `GET /health` ตอบกลับ
+- หน้า `/chats` มี heartbeat ของตัวอ่านและเห็นห้องทดสอบเข้า Log สถานะพร้อมใช้ของ AI ตรวจแยกที่ `/agent`
+- ทดสอบด้วยเรื่องสมมติจากสองห้อง ตรวจว่าความจำไม่ปะปน เอกสารค้นได้ตามห้อง และเครื่องมืออ่านข้อมูลคืนค่าไปยังร่าง
+- ทดสอบรีสตาร์ตและตรวจว่า Inbox, ร่าง, และคิวค้างยังอยู่ ฝั่งส่งจริงปิดตั้งแต่เริ่มและเปิดเฉพาะเมื่อผู้ดูแลเลือกห้องและอนุญาต
+- สำรองไดเรกทอรีข้อมูลก่อนย้ายรุ่น จด commit ที่ใช้อยู่ และย้อนทั้งโค้ดกับ snapshot ที่เข้ากันได้หากมีปัญหา
+
+Watch อ่านแชตจากข้อมูลที่ LINE Desktop มี จึงอาจพลาดข้อความช่วงเครื่องหลับ แคชไม่มีข้อมูล หรือมีเหตุการณ์เกินขีดจำกัดการอ่านรายรอบ ตรวจจำนวนข้อความกับ LINE จริงก่อนใช้เป็นระบบตอบต่อเนื่อง

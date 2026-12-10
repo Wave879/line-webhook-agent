@@ -1,0 +1,231 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+const activeForOrder = "'queued','processing'";
+const triggerPattern = /^\/ai(?:\s+|$)/iu;
+const segmenter = new Intl.Segmenter('th', { granularity: 'word' });
+const terms = text => new Set([...segmenter.segment(text.normalize('NFKC').toLowerCase())]
+  .filter(part => part.isWordLike).map(part => part.segment));
+export const validRoom = (account, chat) => /^sender:[a-f0-9]{24}$/.test(account) && /^chat:[a-f0-9]{24}$/.test(chat);
+const scope = (account, chat) => JSON.stringify([account, chat]);
+const outputSummary = job => ({
+  id: job.id, account: job.account, chat: job.chat, eventId: job.eventId, roomName: job.roomName,
+  provider: job.provider, status: job.status, attempts: job.attempts, answer: job.answer,
+  citations: JSON.parse(job.citations), tools: JSON.parse(job.tools), error: job.error,
+  createdAt: job.createdAt, updatedAt: job.updatedAt,
+});
+
+export function createAgentStore(db, { now = Date.now, allowSend = false } = {}) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agent_policies (
+      room TEXT PRIMARY KEY, mode TEXT NOT NULL, provider TEXT NOT NULL, trigger TEXT NOT NULL,
+      version TEXT NOT NULL, enabledAt INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agent_jobs (
+      seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, room TEXT NOT NULL, account TEXT NOT NULL,
+      chat TEXT NOT NULL, roomName TEXT NOT NULL, kind TEXT NOT NULL, eventId TEXT NOT NULL,
+      eventTime INTEGER NOT NULL, input TEXT NOT NULL, provider TEXT NOT NULL, version TEXT NOT NULL,
+      forceDraft INTEGER NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+      createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, readyAt INTEGER NOT NULL,
+      leaseUntil INTEGER, claimToken TEXT, answer TEXT, error TEXT,
+      citations TEXT NOT NULL DEFAULT '[]', tools TEXT NOT NULL DEFAULT '[]', UNIQUE(room,eventId)
+    );
+    CREATE INDEX IF NOT EXISTS agent_jobs_status ON agent_jobs(status,readyAt,eventTime,seq);
+    CREATE INDEX IF NOT EXISTS agent_jobs_room ON agent_jobs(room,eventTime,seq);
+    CREATE TABLE IF NOT EXISTS agent_documents (
+      id TEXT PRIMARY KEY, room TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, createdAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS agent_documents_room ON agent_documents(room,createdAt);
+    CREATE TABLE IF NOT EXISTS agent_sessions (
+      room TEXT NOT NULL, provider TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY(room,provider)
+    );
+  `);
+  const query = sql => db.prepare(sql);
+  const byId = query('SELECT * FROM agent_jobs WHERE id=?');
+  const getPolicy = query('SELECT mode,provider,trigger,version,enabledAt FROM agent_policies WHERE room=?');
+  const jobForEvent = query('SELECT status,provider,answer FROM agent_jobs WHERE room=? AND eventId=?');
+  const defaultPolicy = { mode: 'off', provider: 'demo', trigger: 'command', version: '', enabledAt: 0 };
+  const policyFor = room => getPolicy.get(room) ?? defaultPolicy;
+  const enqueue = query(`INSERT OR IGNORE INTO agent_jobs
+    (id,room,account,chat,roomName,kind,eventId,eventTime,input,provider,version,forceDraft,status,createdAt,updatedAt,readyAt)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'queued',?,?,?)`);
+  const inTransaction = operation => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+  const recover = () => {
+    const time = now();
+    query(`UPDATE agent_jobs SET status='send_unknown',error='send-lease-expired',claimToken=NULL,
+      leaseUntil=NULL,updatedAt=? WHERE status='sending' AND leaseUntil<=?`).run(time,time);
+    query(`UPDATE agent_jobs SET status=CASE WHEN attempts>=3 THEN 'failed' ELSE 'queued' END,
+      error='agent-lease-expired',claimToken=NULL,leaseUntil=NULL,updatedAt=?,readyAt=?
+      WHERE status='processing' AND leaseUntil<=?`).run(time,time,time);
+  };
+
+  return {
+    allowSend,
+    getPolicy(account, chat) { return policyFor(scope(account,chat)); },
+    configure(account, chat, change) {
+      if (!validRoom(account,chat) || !['off','draft','auto'].includes(change.mode) ||
+          !['command','all'].includes(change.trigger) || (change.mode === 'auto' && (!allowSend || change.provider === 'demo'))) {
+        throw new Error('invalid-policy');
+      }
+      const key = scope(account,chat);
+      return inTransaction(() => {
+        const current = policyFor(key);
+        if (current.mode === change.mode && current.provider === change.provider && current.trigger === change.trigger) return current;
+        const time = now();
+        const version = randomUUID();
+        query(`INSERT INTO agent_policies(room,mode,provider,trigger,version,enabledAt) VALUES(?,?,?,?,?,?)
+          ON CONFLICT(room) DO UPDATE SET mode=excluded.mode,provider=excluded.provider,
+          trigger=excluded.trigger,version=excluded.version,enabledAt=excluded.enabledAt`)
+          .run(key,change.mode,change.provider,change.trigger,version,time);
+        query(`UPDATE agent_jobs SET status='cancelled',error='policy-changed',updatedAt=?
+          WHERE room=? AND status IN ('queued','processing','draft','reply_queued')`).run(time,key);
+        return policyFor(key);
+      });
+    },
+    enqueue(record, { live = false, forceDraft = false } = {}) {
+      if ((!live && !forceDraft) || record.origin !== 'line-desktop-mcp' || record.type !== 'text' ||
+          record.sender?.own || !/^sender:[a-f0-9]{24}$/.test(record.sender?.id) ||
+          record.sender.id === record.accountId || !validRoom(record.accountId,record.chat?.id) ||
+          !['direct','group'].includes(record.chat.kind) ||
+          !/^message:[a-f0-9]{24}$/.test(record.id) || !Number.isSafeInteger(record.time)) return 0;
+      const key = scope(record.accountId,record.chat.id);
+      const policy = policyFor(key);
+      const time = now();
+      if (policy.mode === 'off' || (!forceDraft && (record.time < Math.max(policy.enabledAt,time - 300_000) ||
+          record.time > time + 60_000))) return 0;
+      const text = record.content.text?.trim();
+      const commanded = triggerPattern.test(text ?? '');
+      const input = commanded ? text.replace(triggerPattern,'').trim() : text;
+      if (!input || (!forceDraft && policy.trigger === 'command' && !commanded)) return 0;
+      return enqueue.run(randomUUID(),key,record.accountId,record.chat.id,record.chat.name ?? '',
+        record.chat.kind,record.id,record.time,input.slice(0,4000),policy.provider,policy.version,
+        Number(forceDraft),time,time,time).changes;
+    },
+    jobs(account,chat) {
+      return query('SELECT * FROM agent_jobs WHERE room=? ORDER BY seq DESC LIMIT 100').all(scope(account,chat)).map(outputSummary);
+    },
+    event(account,chat,id) { return jobForEvent.get(scope(account,chat),id); },
+    status() {
+      return Object.fromEntries(query('SELECT status,count(*) AS count FROM agent_jobs GROUP BY status').all().map(row => [row.status,row.count]));
+    },
+    claimAi() {
+      return inTransaction(() => {
+        recover();
+        const time = now();
+        const candidate = query(`SELECT j.* FROM agent_jobs j WHERE j.status='queued' AND j.readyAt<=?
+          AND NOT EXISTS (SELECT 1 FROM agent_jobs before WHERE before.room=j.room
+            AND before.status IN (${activeForOrder}) AND before.seq<>j.seq
+            AND (before.status='processing' OR (before.eventTime,before.seq)<(j.eventTime,j.seq)))
+          ORDER BY j.eventTime,j.seq LIMIT 1`).get(time);
+        if (!candidate) return null;
+        const token = randomUUID();
+        query(`UPDATE agent_jobs SET status='processing',attempts=attempts+1,
+          claimToken=?,leaseUntil=?,updatedAt=? WHERE seq=?`).run(token,time+240_000,time,candidate.seq);
+        return byId.get(candidate.id);
+      });
+    },
+    context(job) {
+      const history = query(`SELECT input,answer,status FROM agent_jobs WHERE room=? AND seq<>?
+        AND (eventTime,seq)<(?,?) AND answer IS NOT NULL
+        ORDER BY eventTime DESC,seq DESC LIMIT 12`).all(job.room,job.seq,job.eventTime,job.seq).reverse();
+      const wanted = terms(job.input);
+      const documents = query('SELECT id,title,body FROM agent_documents WHERE room=? LIMIT 100').all(job.room)
+        .flatMap(doc => {
+          const titleScore = [...terms(doc.title)].filter(term => wanted.has(term)).length * 2;
+          return doc.body.split(/\n{2,}/u).flatMap(part => part.match(/[\s\S]{1,900}/gu) ?? [])
+            .map(text => ({ id: doc.id, title: doc.title, text, score: titleScore + [...terms(text)].filter(term => wanted.has(term)).length }));
+        }).filter(doc => doc.score > 0).sort((a,b) => b.score-a.score).slice(0,4)
+        .map(({ score, ...doc }) => doc);
+      const session = query('SELECT session FROM agent_sessions WHERE room=? AND provider=?').get(job.room,job.provider)?.session;
+      return { history, documents, session, conversationKey: createHash('sha256').update(job.room).digest('hex') };
+    },
+    addDocument(account,chat,{title,body}) {
+      if (typeof title !== 'string' || !title.trim() || title.length > 140 || typeof body !== 'string' ||
+          !body.trim() || body.length > 60_000) throw new Error('invalid-document');
+      const room = scope(account,chat);
+      const id = randomUUID();
+      return inTransaction(() => {
+        if (query('SELECT count(*) AS n FROM agent_documents WHERE room=?').get(room).n >= 100) throw new Error('document-limit');
+        query('INSERT INTO agent_documents VALUES (?,?,?,?,?)').run(id,room,title.trim(),body.trim(),now());
+        return id;
+      });
+    },
+    documents(account,chat) {
+      return query('SELECT id,title,createdAt FROM agent_documents WHERE room=? ORDER BY createdAt DESC').all(scope(account,chat));
+    },
+    removeDocument(account,chat,id) {
+      return query('DELETE FROM agent_documents WHERE room=? AND id=?').run(scope(account,chat),id).changes === 1;
+    },
+    finishAi(job,result) {
+      return inTransaction(() => {
+        const active = byId.get(job.id);
+        const policy = policyFor(job.room);
+        if (active?.status !== 'processing' || active.claimToken !== job.claimToken || policy.version !== job.version) return false;
+        const target = policy.mode === 'auto' && allowSend && !job.forceDraft && job.provider !== 'demo' ? 'reply_queued' : 'draft';
+        query(`UPDATE agent_jobs SET status=?,answer=?,citations=?,tools=?,error=NULL,claimToken=NULL,leaseUntil=NULL,
+          updatedAt=?,readyAt=? WHERE id=?`)
+          .run(target,result.answer,JSON.stringify(result.citations),JSON.stringify(result.tools),now(),now(),job.id);
+        if (result.session) query(`INSERT INTO agent_sessions VALUES (?,?,?)
+          ON CONFLICT(room,provider) DO UPDATE SET session=excluded.session`).run(job.room,job.provider,result.session);
+        return true;
+      });
+    },
+    failAi(job,code,retry) {
+      const time = now();
+      const canRetry = retry && job.attempts < 3;
+      query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,claimToken=NULL,leaseUntil=NULL
+        WHERE id=? AND claimToken=? AND status='processing'`)
+        .run(canRetry ? 'queued' : 'failed',code,time,time+(canRetry ? 2000*job.attempts : 0),job.id,job.claimToken);
+    },
+    approve(id,account,chat) {
+      if (!allowSend) return false;
+      const key = scope(account,chat);
+      const policy = policyFor(key);
+      if (policy.mode === 'off') return false;
+      return query(`UPDATE agent_jobs SET status='reply_queued',updatedAt=?,readyAt=?
+        WHERE id=? AND room=? AND version=? AND status='draft' AND provider<>'demo'`)
+        .run(now(),now(),id,key,policy.version).changes === 1;
+    },
+    claimSend(isWatched) {
+      if (!allowSend) return null;
+      return inTransaction(() => {
+        recover();
+        const next = query(`SELECT j.* FROM agent_jobs j JOIN agent_policies p ON p.room=j.room
+          WHERE j.status='reply_queued' AND p.version=j.version AND p.mode<>'off' AND j.provider<>'demo'
+          AND NOT EXISTS(SELECT 1 FROM agent_jobs earlier WHERE earlier.room=j.room
+            AND (earlier.eventTime,earlier.seq)<(j.eventTime,j.seq) AND earlier.status IN ('reply_queued','sending','send_unknown'))
+          ORDER BY j.eventTime,j.seq LIMIT 1`).get();
+        if (!next) return null;
+        if (!isWatched(next.account,next.chat,next.roomName,next.kind)) {
+          query("UPDATE agent_jobs SET status='cancelled',error='room-no-longer-watched',updatedAt=? WHERE id=?").run(now(),next.id);
+          return null;
+        }
+        const token = randomUUID();
+        query(`UPDATE agent_jobs SET status='sending',claimToken=?,leaseUntil=?,updatedAt=? WHERE id=?`)
+          .run(token,now()+150_000,now(),next.id);
+        const { id,account,chat,roomName,kind,answer } = next;
+        return { id,account,chat,roomName,kind,answer,token };
+      });
+    },
+    finishSend({id,token,status}) {
+      const outcomes = { recorded: ['sent',null], refused: ['send_failed','sender-refused'], unknown: ['send_unknown','sender-uncertain'] };
+      if (!Object.hasOwn(outcomes,status) || typeof id !== 'string' || typeof token !== 'string') return false;
+      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,claimToken=NULL,leaseUntil=NULL
+        WHERE id=? AND claimToken=? AND status='sending'`).run(...outcomes[status],now(),id,token).changes === 1;
+    },
+    resolveSend(id,account,chat,recorded) {
+      if (typeof recorded !== 'boolean') return false;
+      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=? WHERE id=? AND room=? AND status='send_unknown'`)
+        .run(recorded ? 'sent' : 'send_failed',recorded ? null : 'operator-reviewed',now(),id,scope(account,chat)).changes === 1;
+    },
+  };
+}

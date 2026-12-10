@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LINE WEBHOOK · Agent</title>
+<style>
+  @font-face{font-family:Pixelify;src:url('/fonts/PixelifySans.ttf') format('truetype');font-display:swap}
+  :root{color-scheme:dark;--bg:#0b0c0b;--panel:#141714;--line:#303830;--ink:#e5eae3;--muted:#a9b5a7;--accent:#b7f570}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}
+  main{max-width:1360px;margin:auto;padding:28px clamp(14px,4vw,48px)}
+  header,section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px;margin-bottom:14px}
+  header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;border-left:4px solid var(--accent);gap:12px}
+  h1{margin:0;color:var(--accent);font:700 clamp(1.3rem,3vw,2rem) Pixelify,ui-monospace,monospace;letter-spacing:.04em}
+  h2{font-size:1rem;margin:0 0 12px} nav{display:flex;gap:10px}
+  a,button{color:var(--accent)} a{padding:6px 8px} label{display:grid;gap:5px;font-weight:600;min-width:0}
+  button,select,input,textarea{font:inherit;color:inherit;background:#101310;border:1px solid #3d493a;border-radius:4px;padding:8px;min-width:0}
+  button{color:var(--accent);width:max-content;cursor:pointer} button:disabled{color:var(--muted);cursor:default;opacity:.7}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  textarea{resize:vertical;min-height:100px} .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;align-items:end}
+  .muted{color:var(--muted)} .grid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr);gap:14px}
+  .grid>section{min-width:0} .table{overflow:auto;max-width:100%} table{width:100%;border-collapse:collapse;min-width:510px}
+  td,th{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+  th,.status{font-family:ui-monospace,monospace;color:var(--accent)} ul{padding-left:21px} li{margin:5px 0}
+  #feedback{min-height:1.6em;color:var(--accent)} .actions{display:grid;gap:4px}
+  @media(max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main>
+  <header><h1>LINE WEBHOOK · AGENT</h1><nav aria-label="หน้าหลัก"><a href="/">หน้า Log</a><a href="/chats">ตรวจแชตและกลุ่ม</a><a href="/agent" aria-current="page">Agent</a></nav></header>
+  <section aria-label="ตรวจสถานะ Agent">
+    <p class="muted" id="health" role="status">กำลังตรวจสถานะ</p>
+    <form id="policy" class="row">
+      <label>ห้อง<select id="room" required></select></label>
+      <label>การทำงาน<select id="mode"><option value="off">เก็บ Log อย่างเดียว</option><option value="draft">ทำร่าง</option><option value="auto">ส่งอัตโนมัติ</option></select></label>
+      <label>AI<select id="provider"></select></label>
+      <label>ข้อความเข้า<select id="trigger"><option value="command">ขึ้นต้นด้วย /ai</option><option value="all">ทุกข้อความ</option></select></label>
+      <button>บันทึกการตั้งค่า</button>
+    </form>
+    <p class="muted">โหมดทดสอบใช้ชุดทดสอบในเครื่องและส่ง LINE ไม่ได้ การเปิดส่งจริงต้องตั้งค่าตัวส่งบนเซิร์ฟเวอร์และอนุญาตห้องก่อน</p>
+    <p id="feedback" role="status"></p>
+  </section>
+  <div class="grid">
+    <section>
+      <h2>คิวและคำตอบ</h2>
+      <form id="draft" class="row"><label>ข้อความใน Log<select id="event" required></select></label><button>สร้างร่างจากข้อความ</button></form>
+      <div class="table"><table><thead><tr><th>เวลา</th><th>AI</th><th>สถานะ</th><th>คำตอบ / หลักฐาน</th><th>จัดการ</th></tr></thead><tbody id="jobs"></tbody></table></div>
+    </section>
+    <section>
+      <h2>เอกสารสำหรับห้องนี้</h2>
+      <form id="document"><label>ชื่อเอกสาร<input name="title" maxlength="140" required></label>
+      <label>เนื้อหา<textarea name="body" maxlength="60000" required></textarea></label><button>เพิ่มเอกสาร</button></form>
+      <ul id="documents"></ul>
+    </section>
+  </div>
+</main>
+<script>
+  const ui = Object.fromEntries(['room','mode','provider','trigger','event','jobs','documents','health','feedback'].map(id => [id,document.getElementById(id)]));
+  const providers = { demo:'ทดสอบในเครื่อง',openbot:'OpenBot',n8n:'n8n',dify:'Dify',openai:'OpenAI',ollama:'Ollama' };
+  const statusNames = { queued:'รอ AI',processing:'กำลังประมวลผล',draft:'ได้ร่าง',reply_queued:'รอส่ง',
+    sending:'กำลังส่ง',sent:'พบบันทึกใน LINE',failed:'AI ล้มเหลว',send_failed:'ยืนยันว่าการส่งล้มเหลว',
+    send_unknown:'ต้องตรวจผลการส่ง',cancelled:'ยกเลิก' };
+  let rooms = new Map();
+  let requestNumber = 0;
+  let refreshInFlight = false;
+  let fullRefreshes = 0;
+  let credentialReady = false;
+  const selection = () => rooms.get(ui.room.value);
+  const forRoom = room => new URLSearchParams({ account:room.account,chat:room.chatRef });
+  const displayTime = value => new Date(value).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'});
+  async function get(url, options) {
+    const result = await fetch(url,options);
+    const data = await result.json();
+    if (!result.ok) throw Error(data.error || 'ทำรายการไม่สำเร็จ');
+    return data;
+  }
+  async function change(action,fields = {}) {
+    const room = selection();
+    if (!room) throw Error('เลือกห้องก่อน');
+    return get('/api/agent',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({action,account:room.account,chat:room.chatRef,...fields})});
+  }
+  const element = (tag,text) => Object.assign(document.createElement(tag),{textContent:text ?? ''});
+  function action(parent,label,name,fields,confirmation) {
+    const button = element('button',label);
+    button.type = 'button';
+    button.onclick = () => {
+      if (confirmation && !window.confirm(confirmation)) return;
+      run(() => change(name,fields));
+    };
+    parent.append(button);
+  }
+  function render(data) {
+    const state = Object.entries(data.status).map(([key,n]) => (statusNames[key] || key)+' '+n).join(' · ');
+    const sender = data.allowSend ? ' · '+(data.health.senderHeartbeat && Date.now()-data.health.senderHeartbeat < 15_000
+      ? 'ตัวส่งออนไลน์' : 'ยังไม่พบตัวส่ง') : '';
+    ui.health.textContent = (data.health.error ? 'Agent อ่านคิวไม่สำเร็จ' : 'Agent Worker ทำงาน') +
+      ' · '+(data.allowSend ? 'เซิร์ฟเวอร์อนุญาตคิวส่ง' : 'ปิดส่งจริง')+sender+(state ? ' · '+state : '');
+    credentialReady = data.allowSend;
+    if (!data.policy) return;
+    ui.jobs.replaceChildren(...data.jobs.map(job => {
+      const row = element('tr');
+      const answer = [job.answer,job.citations.length && 'เอกสาร '+job.citations.join(', '),
+        job.tools.length && 'เครื่องมือ '+job.tools.join(', '),job.error].filter(Boolean).join('\n');
+      const actions = element('td'); actions.className = 'actions';
+      if (job.status === 'draft' && credentialReady && job.provider !== 'demo')
+        action(actions,'อนุมัติส่ง','approve',{id:job.id},'ส่งร่างนี้ไปยังห้องที่เลือกใช่ไหม?');
+      if (job.status === 'send_unknown') {
+        action(actions,'ตรวจแล้วพบข้อความ','resolve-send',{id:job.id,recorded:true},'ยืนยันว่าเห็นข้อความใน LINE แล้ว');
+        action(actions,'ตรวจแล้วไม่พบข้อความ','resolve-send',{id:job.id,recorded:false},'ยืนยันผลตรวจโดยไม่ส่งซ้ำ');
+      }
+      row.append(element('td',displayTime(job.updatedAt)),element('td',providers[job.provider] ?? job.provider),
+        element('td',statusNames[job.status] || job.status),element('td',answer),actions);
+      return row;
+    }));
+    ui.documents.replaceChildren(...data.documents.map(doc => {
+      const item=element('li',doc.title+' ');
+      action(item,'ลบ','remove-document',{id:doc.id},'ลบเอกสารนี้ออกจากคลังของห้องใช่ไหม?');
+      return item;
+    }));
+  }
+  async function refresh({ full=false } = {}) {
+    if (full) fullRefreshes++;
+    try { await queryState(full); }
+    finally { if (full) fullRefreshes--; }
+  }
+  async function queryState(full) {
+    const room=selection();
+    const request=++requestNumber;
+    const query=room ? '?'+forRoom(room) : '';
+    const agent = await get('/api/agent'+query);
+    if (request !== requestNumber) return;
+    if (full) {
+      ui.provider.replaceChildren(...Object.entries(agent.providers)
+        .map(([id,available])=>new Option(providers[id] ?? id,id,false,false)).map(option=>{
+          option.disabled = !agent.providers[option.value]; return option;
+        }));
+      ui.mode.querySelector('[value="auto"]').disabled = !agent.allowSend;
+      if (agent.policy) {
+        ui.provider.value=agent.policy.provider; ui.mode.value=agent.policy.mode; ui.trigger.value=agent.policy.trigger;
+      }
+      if (room) {
+        const page=await get('/events?'+forRoom(room));
+        if (request !== requestNumber) return;
+        ui.event.replaceChildren(new Option('เลือกข้อความ',''),...page.events
+          .filter(event=>event.type==='text' && !event.sender.own && event.sender.id && event.id && event.content.text)
+          .map(event=>new Option(displayTime(event.time)+' · '+event.content.text.slice(0,90),event.id)));
+      }
+    }
+    render(agent);
+  }
+  async function run(fn, full=false) {
+    try { await fn(); ui.feedback.textContent='บันทึกแล้ว'; await refresh({full}); }
+    catch(error) { ui.feedback.textContent=error.message; }
+  }
+  ui.room.onchange=()=>{ui.jobs.replaceChildren(); ui.documents.replaceChildren(); ui.event.replaceChildren(); refresh({full:true}).catch(e=>ui.feedback.textContent=e.message);};
+  document.getElementById('policy').onsubmit=e=>{e.preventDefault();run(()=>change('policy',
+    {mode:ui.mode.value,provider:ui.provider.value,trigger:ui.trigger.value}),true);};
+  document.getElementById('draft').onsubmit=e=>{e.preventDefault();run(()=>change('draft',{eventId:ui.event.value}));};
+  document.getElementById('document').onsubmit=e=>{e.preventDefault();const form=e.currentTarget;
+    run(async()=>{await change('add-document',Object.fromEntries(new FormData(form)));form.reset();});};
+  async function initialize() {
+    const registry=await get('/rooms');
+    rooms=new Map(registry.rooms.map(room=>[room.id,room]));
+    ui.room.replaceChildren(...[...rooms.values()].sort((a,b)=>a.name.localeCompare(b.name,'th'))
+      .map(room=>new Option(room.name+(room.kind==='group'?' · กลุ่ม':' · ส่วนตัว')+(room.enabled?' · Watch':''),room.id)));
+    const link = new URLSearchParams(location.search);
+    const linked = [...rooms.values()].find(room=>room.account===link.get('account') && room.chatRef===link.get('chat'));
+    if (linked) ui.room.value=linked.id;
+    await refresh({full:true});
+    setInterval(async()=>{
+      if (refreshInFlight || fullRefreshes || document.hidden) return;
+      refreshInFlight=true;
+      try{await refresh();}catch(error){ui.health.textContent=error.message;}finally{refreshInFlight=false;}
+    },2500);
+  }
+  initialize().catch(error=>ui.feedback.textContent=error.message);
+</script>
