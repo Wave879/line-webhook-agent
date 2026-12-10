@@ -119,9 +119,10 @@ function mockPayload(sample) {
 export function createWebhookServer({
   secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
   parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions, driveOptions, workspacePublicUrl,
-  preview = false,
+  preview = false, desktopSince = 0,
 } = {}) {
   if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
+  if (!Number.isSafeInteger(desktopSince)||desktopSince<0) throw new Error('LINE_DESKTOP_RECEIVE_AFTER must be an epoch millisecond timestamp');
   const mock = mode === 'mock';
   const profileOnly = mode === 'line-profile';
   if (!mock && (!secret || !accessToken)) {
@@ -593,7 +594,7 @@ export function createWebhookServer({
           const body = await readJson(request, desktopSecret, 'x-desktop-signature');
           let normalized;
           try {
-            normalized = desktopEvents(body);
+            normalized = desktopEvents(body).filter(record=>!desktopSince||record.time>=desktopSince);
           } catch {
             throw new HttpError(400, 'Invalid LINE Desktop MCP result');
           }
@@ -677,6 +678,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     profileGroupId: process.env.LINE_PROFILE_GROUP_ID,
     agentAllowSend: process.env.LINE_AGENT_ALLOW_SEND === '1',
     workspacePublicUrl: process.env.WORKSPACE_PUBLIC_URL,
+    desktopSince: Number(process.env.LINE_DESKTOP_RECEIVE_AFTER ?? 0),
     onEvent: mode === 'line-profile' ? record => {
       console.log(JSON.stringify({
         status: record.profileStatus,

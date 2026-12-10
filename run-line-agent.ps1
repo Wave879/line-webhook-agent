@@ -6,7 +6,8 @@ param(
   [string] $CuaDriver,
   [Parameter(Mandatory)][string] $DataDir,
   [int] $Port = 3034,
-  [switch] $EnableSender
+  [switch] $EnableSender,
+  [switch] $NewMessagesOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,12 +32,19 @@ $env:LINE_DESKTOP_BRIDGE_SECRET = [Convert]::ToHexString([Security.Cryptography.
 $env:LINE_DESKTOP_ROOMS_FILE = Join-Path $data 'line-desktop-rooms.json'
 $env:LINE_DESKTOP_SENDERS_FILE = Join-Path $data 'line-desktop-sender-aliases.json'
 $env:LINE_DESKTOP_INBOX_FILE = Join-Path $data 'line-log.sqlite'
+if ($NewMessagesOnly) {
+  $cutoffPath = Join-Path $data 'line-live-since.txt'
+  if (-not (Test-Path -LiteralPath $cutoffPath)) {
+    [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() | Set-Content -LiteralPath $cutoffPath
+  }
+  $env:LINE_DESKTOP_RECEIVE_AFTER = (Get-Content -Raw -LiteralPath $cutoffPath).Trim()
+}
 
 $specs = [ordered]@{
   server = @('server.mjs')
   watch = @('desktop-bridge.mjs', '--manage')
-  history = @('desktop-bridge.mjs', '--backfill')
 }
+if (-not $NewMessagesOnly) { $specs['history'] = @('desktop-bridge.mjs', '--backfill') }
 if ($EnableSender) { $specs['sender'] = @('desktop-bridge.mjs', '--agent-send') }
 $children = @{}
 

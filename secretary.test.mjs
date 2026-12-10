@@ -67,7 +67,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
   };
   async function start() {
     app=createWebhookServer({desktopSecret:secret,roomsFile:join(work,'rooms.json'),inboxFile:join(work,'log.sqlite'),
-      agentAllowSend:true,agentProviders:provider,agentNow:()=>now,driveOptions:{
+      agentAllowSend:true,agentProviders:provider,agentNow:()=>now,desktopSince:moment,driveOptions:{
         env:{GOOGLE_DRIVE_CLIENT_ID:'test-id',GOOGLE_DRIVE_CLIENT_SECRET:'test-secret',GOOGLE_DRIVE_REFRESH_TOKEN:'test-refresh'},
         async request(input,options) {
           const url=new URL(input);
@@ -123,6 +123,11 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.equal((await call('/rooms',{action:'watch',id:room.account+'/'+room.chat,enabled:true})).status,200);
       assert.equal((await ai(room,'policy',{mode:'draft',provider:'n8n',trigger:'command'})).status,200);
     }
+    const previous=await signed('/webhook',{ownSenderRef:group.account,chatRef:group.chat,chatName:group.name,
+      chatIdentity:{kind:group.kind},delivery:'history',messages:[{sourceRef:id(90),sourceTimestamp:moment-1,
+        senderRef:human,text:'ข้อความก่อนเริ่มชุดใหม่',contentType:0}]});
+    assert.equal(previous.status,200);
+    assert.equal(previous.data.accepted,0);
     await t.test('ทุกหน้าหลักใช้เมนูเดียวกันและหน้า Log เปิดด้วยพารามิเตอร์ห้องได้',async()=>{
       const routes=['/','/chats','/workspace','/secretary','/agent','/agent/settings'];
       for (const path of [...routes.filter(path=>path!=='/workspace'),'/simulator']) {
