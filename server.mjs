@@ -532,6 +532,10 @@ export function createWebhookServer({
         response.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'public, max-age=86400' });
         return response.end(readFileSync(new URL('./fonts/PixelifySans.ttf', import.meta.url)));
       }
+      if (pageAssets && method === 'GET' && /^\/fonts\/Kanit-(thai|latin)-(400|600|800)\.woff2$/.test(path)) {
+        response.writeHead(200, { 'content-type': 'font/woff2', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' });
+        return response.end(readFileSync(new URL('.'+path, import.meta.url)));
+      }
       if (mock && method === 'POST' && url === '/simulate') {
         if (request.headers['sec-fetch-site'] === 'cross-site') {
           throw new HttpError(403, 'Open the simulator locally');

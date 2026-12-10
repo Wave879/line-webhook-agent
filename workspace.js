@@ -96,7 +96,7 @@ function renderCalendar() {
   const items=calendarItems();
   const dates=new Set(items.map(item=>dateKey(item.time)));
   const first=new Date(Date.UTC(year,month,1));
-  const offset=(first.getUTCDay()+6)%7;
+  const offset=first.getUTCDay();
   const days=new Date(Date.UTC(year,month+1,0)).getUTCDate();
   set('month',formatMonth.format(first));
   const cells=Array.from({length:offset},()=>node('span'));
@@ -131,8 +131,12 @@ function render() {
   set('watch',state.watched?'เปิด':'ปิด');
   set('agent-mode',modes[state.agentPolicy.mode]??'ไม่ทราบ');
   set('room-status',state.inbox.awaiting.length?state.inbox.awaiting.length+' เรื่องรอตอบใน Log':'ไม่มีเรื่องรอตอบใน Log');
+  set('top-count',rooms.size+' ห้อง  ·  '+state.tasks.length+' งาน');
+  element('top-count').hidden=false;
+  element('connection').hidden=false;
   renderTasks();
   renderCalendar();
+  set('answer-count','('+jobs.filter(job=>job.answer).length+' รายการ)');
   fillList('job-list',jobs.slice(0,5).map(job=>{
     const li=node('li');
     const status=jobLabels[job.status]??job.status;
@@ -189,6 +193,21 @@ roomPicker.onchange=()=>{
 element('task-filter').onchange=renderTasks;
 element('prev-month').onclick=()=>changeMonth(-1);
 element('next-month').onclick=()=>changeMonth(1);
+const theme=element('theme');
+function setTheme(dark) {
+  document.documentElement.dataset.theme=dark?'dark':'light';
+  theme.setAttribute('aria-pressed',String(dark));
+  const label=dark?'โหมดสว่าง':'โหมดมืด';
+  theme.setAttribute('aria-label',label);
+  theme.title=label;
+  theme.textContent=dark?'☀':'☾';
+}
+try { setTheme(localStorage.getItem('line-workspace-theme')==='dark'); } catch { setTheme(false); }
+theme.onclick=()=>{
+  const dark=document.documentElement.dataset.theme!=='dark';
+  setTheme(dark);
+  try { localStorage.setItem('line-workspace-theme',dark?'dark':'light'); } catch {}
+};
 element('new-task').onclick=()=>{
   if(saving) return;
   taskForm.reset();
@@ -205,7 +224,6 @@ taskForm.onsubmit=event=>{
 };
 
 async function initialize() {
-  set('today',formatDay.format(Date.now()));
   const data=await json('/rooms');
   const options=data.rooms.sort((a,b)=>a.name.localeCompare(b.name,'th')).map(room=>{
     rooms.set(room.id,room);
