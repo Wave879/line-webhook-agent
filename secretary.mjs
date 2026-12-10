@@ -112,6 +112,15 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
   function policy(room) {
     return item(room,'policy','room') ?? { id:'room',role:'observe',connectorRead:false,connectorWrite:false,media:false };
   }
+  function settings(room) {
+    const defaults=item(room,'settings','room');
+    return {calendarId:defaults?.calendarId??'',defaultOwner:defaults?.defaultOwner??'',driveEnabled:defaults?.driveEnabled??false,
+      defaultDueDays:defaults?.defaultDueDays??null,calendarConnected:!!toolsUrl};
+  }
+  function calendarTarget(room) {
+    const {calendarId}=settings(room);
+    return calendarId?{calendarId}:{};
+  }
   function summary(room,from,to) {
     const {rows,truncated}=events(room,from,to);
     const highlighted=rows.filter(row=>!row.sender?.own && classifySecretaryEvent(row)!=='notice');
@@ -175,7 +184,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     if (name==='calendar.availability') {
       const start=date(input?.start), end=date(input?.end);
       if (end<=start || end-start>7*dayMs) bad('ช่วงเวลาปฏิทินไม่ถูกต้อง');
-      args={ start,end,attendees:text(input?.attendees,500) };
+      args={ start,end,attendees:text(input?.attendees,500),...calendarTarget(room) };
     }
     if (!args) bad('เครื่องมือนี้ไม่ได้อยู่ในรายการที่อนุญาต');
     try {
@@ -201,7 +210,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       const planned=requireItem(room,'meeting',input?.meetingId);
       if (planned.state!=='draft') conflict('นัดนี้ไม่ได้อยู่ในสถานะร่าง');
       args={ meetingId:planned.id,title:planned.title,start:planned.start,end:planned.end,
-        attendees:requireText(planned.attendees,500),agenda:planned.agenda };
+        attendees:requireText(planned.attendees,500),agenda:planned.agenda,...calendarTarget(room) };
     }
     if (!args) bad('ไม่รองรับการเปลี่ยนข้อมูลนี้');
     return save(room,'request',{id:randomUUID(),name,args,status:'pending'},'propose-write');
@@ -294,6 +303,15 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
 
   async function handle(room,data,agent) {
     switch(data.action) {
+      case 'set-work-settings': {
+        const current=settings(room);
+        const {calendarId=current.calendarId,defaultOwner=current.defaultOwner,defaultDueDays=current.defaultDueDays,
+          driveEnabled=current.driveEnabled}=data;
+        if(typeof calendarId!=='string'||calendarId.length>240||typeof defaultOwner!=='string'||defaultOwner.length>120||typeof driveEnabled!=='boolean'||
+            (defaultDueDays!==null&&(!Number.isInteger(defaultDueDays)||defaultDueDays<0||defaultDueDays>365))) bad('ค่าเริ่มต้นไม่ถูกต้อง');
+        save(room,'settings',{id:'room',calendarId:calendarId.trim(),defaultOwner:defaultOwner.trim(),defaultDueDays,driveEnabled},'work-settings-changed');
+        return settings(room);
+      }
       case 'set-policy': {
         if (!roles.includes(data.role) || !['connectorRead','connectorWrite','media'].every(key=>typeof data[key]==='boolean')) bad('นโยบายห้องไม่ถูกต้อง');
         const existing=agent.getPolicy(room.account,room.chat);
@@ -316,9 +334,11 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
         const row=data.eventId ? source(room,data.eventId) : null;
         const title=requireText(data.title || clipped(row?.content?.text,140),140);
         const body=row?.content?.text ?? '';
-        const owner=text(data.owner,120) || clipped(/ผู้รับผิดชอบ\s*[:：]\s*([^\n;]+)/u.exec(body)?.[1],120).trim();
+        const defaults=settings(room);
+        const owner=text(data.owner,120) || clipped(/ผู้รับผิดชอบ\s*[:：]\s*([^\n;]+)/u.exec(body)?.[1],120).trim() || defaults.defaultOwner;
         const explicitDue=/กำหนดส่ง\s*[:：]\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))/u.exec(body)?.[1];
-        const dueAt=date(data.dueAt||explicitDue,true);
+        const dueAt=date(data.dueAt||explicitDue,true) ?? (defaults.defaultDueDays===null ? null :
+          dayStart(now())+(defaults.defaultDueDays+1)*dayMs-60_000);
         const prior=row ? items(room,'task').find(task=>task.sourceId===row.id&&task.title===title) : null;
         if (prior) conflict('มีงานจากข้อความนี้และชื่อเดียวกันแล้ว');
         const task=save(room,'task',{id:randomUUID(),title,owner,dueAt,sourceId:row?.id??null,status:'open',completedAt:null},'task-created');
@@ -444,5 +464,5 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       default: bad('ไม่รองรับคำสั่งเลขานี้');
     }
   }
-  return { snapshot,handle,policy,recall,answer };
+  return { snapshot,handle,policy,settings,recall,answer };
 }

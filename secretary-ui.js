@@ -7,7 +7,6 @@ const taskStatus = { open:'เปิด', waiting:'รอ', done:'เสร็�
 let state;
 let generation=0;
 let busy=false;
-let needsPolicy=true;
 let editingTask=null;
 
 function selected() { return rooms.get(getEl('room').value); }
@@ -112,12 +111,6 @@ function render(data) {
   display('connector-status',(data.connectors.tools?'มีตัวเชื่อม Calendar / CRM':'ยังไม่มีตัวเชื่อม Calendar / CRM')+
     ' · '+(data.connectors.media?'มีตัวอ่านสื่อ':'ยังไม่มีตัวอ่านสื่อภายนอก')+
     ' · Agent: '+data.agentPolicy.mode);
-  if(needsPolicy){
-    const form=getEl('policy');
-    form.elements.role.value=data.policy.role;
-    for(const flag of ['connectorRead','connectorWrite','media'])form.elements[flag].checked=data.policy[flag];
-    needsPolicy=false;
-  }
 }
 
 async function refresh(loadEvents=false){
@@ -134,6 +127,8 @@ async function refresh(loadEvents=false){
     setOptions('draft-event',rows.filter(row=>row.type==='text'&&!row.sender.own),describe,row=>row.id,'เลือกข้อความ');
     setOptions('media-event',rows.filter(row=>['image','audio','file','video','sticker'].includes(row.type)),describe,row=>row.id,'เลือกสื่อ');
     getEl('agent-link').href='/agent?'+query;
+    getEl('settings-link').href='/agent/settings?'+query;
+    getEl('import-link').href='/agent/settings?'+query+'#knowledge';
   }
   render(data);
 }
@@ -222,7 +217,6 @@ for(const form of document.querySelectorAll('form[data-action]'))form.addEventLi
     if(action==='attach-media')display('media-result',result.text);
     if(action==='task'&&editingTask)finishTaskEdit();
     if(action==='task'&&result.needs?.length)display('notice','เพิ่มงานแล้ว ยังขาด '+result.needs.join(' และ '));
-    if(action==='set-policy')needsPolicy=true;
   });
 });
 
@@ -232,7 +226,7 @@ getEl('inspect-media').onclick=()=>void perform(
 );
 getEl('task-cancel').onclick=finishTaskEdit;
 getEl('room').onchange=()=>{
-  state=undefined;needsPolicy=true;
+  state=undefined;
   for(const form of document.forms)form.reset();
   finishTaskEdit();
   for(const id of ['awaiting','triage','tasks','reminders','meetings','facts','attachments','requests','escalations','outbound','audit',
@@ -245,6 +239,9 @@ getEl('room').onchange=()=>{
   for(const room of data.rooms)rooms.set(room.id,room);
   getEl('room').replaceChildren(...[...rooms.values()].sort((a,b)=>a.name.localeCompare(b.name,'th'))
     .map(room=>new Option(room.name+(room.kind==='group'?' · กลุ่ม':' · ส่วนตัว'),room.id)));
+  const params=new URLSearchParams(location.search);
+  const target=[...rooms.values()].find(room=>room.account===params.get('account')&&room.chatRef===params.get('chat'));
+  if(target)getEl('room').value=target.id;
   await refresh(true);
   setInterval(()=>{if(!busy&&state&&!document.hidden)void refresh().catch(error=>display('notice',error.message));},15000);
 })().catch(error=>display('notice',error.message));

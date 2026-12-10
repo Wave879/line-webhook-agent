@@ -12,6 +12,7 @@ import { createInbox } from './inbox.mjs';
 import { validRoom } from './agent-store.mjs';
 import { SecretaryError } from './secretary.mjs';
 import { createProviders, startAgentWorker } from './agent-providers.mjs';
+import { createGoogleDrive, DriveError } from './google-drive.mjs';
 
 const maxBodyBytes = 256 * 1024;
 const replyUrl = 'https://api.line.me/v2/bot/message/reply';
@@ -116,7 +117,7 @@ function mockPayload(sample) {
 
 export function createWebhookServer({
   secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
-  parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions,
+  parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions, driveOptions,
 } = {}) {
   if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
   const mock = mode === 'mock';
@@ -135,7 +136,7 @@ export function createWebhookServer({
   const pageNav = current => '<nav class="page-nav" aria-label="หน้าหลัก">' +
     '<a href="/"' + (current === '/' ? ' aria-current="page"' : '') + '>หน้า Log</a>' +
     '<a href="/chats"' + (current === '/chats' ? ' aria-current="page"' : '') + '>ตรวจแชตและกลุ่ม</a>' +
-    '<a href="/agent">Agent</a><a href="/secretary">เลขา</a></nav>';
+    '<a href="/agent">คิว Agent</a><a href="/secretary">เลขา</a><a href="/agent/settings">ตั้งค่า Agent</a></nav>';
   const simulatorPage = demoPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '');
   const homePage = desktopPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '')
     .replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/, pageNav('/')) ?? simulatorPage;
@@ -154,10 +155,15 @@ export function createWebhookServer({
   const agent = inbox?.agent;
   const providers = agent ? agentProviders ?? createProviders() : null;
   const secretary = inbox?.secretary;
+  const drive = secretary ? createGoogleDrive(driveOptions) : null;
   const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat),{ secretary }) : null;
   const agentPage = agent ? readFileSync(new URL('./agent.html',import.meta.url),'utf8') : null;
   const secretaryPage = secretary ? readFileSync(new URL('./secretary.html',import.meta.url),'utf8') : null;
   const secretaryScript = secretary ? readFileSync(new URL('./secretary-ui.js',import.meta.url),'utf8') : null;
+  const settingsAssets = secretary ? new Map([
+    ['/agent/settings',['text/html',readFileSync(new URL('./agent-settings.html',import.meta.url),'utf8')]],
+    ['/agent-settings.js',['text/javascript',readFileSync(new URL('./agent-settings.js',import.meta.url),'utf8')]],
+  ]) : null;
   let senderHeartbeat = null;
   const findRoom = (account,chat) => validRoom(account,chat)
     ? roomRegistry.snapshot().rooms.find(room => room.account === account && room.chatRef === chat) : undefined;
@@ -276,6 +282,48 @@ export function createWebhookServer({
       }
       if (method === 'GET' && url === '/health') return json(response, 200, { ok: true, mode });
       const path = url.split('?')[0];
+      if (method==='GET'&&settingsAssets?.has(path)) {
+        const [type,body]=settingsAssets.get(path);
+        response.writeHead(200,{'content-type':type+'; charset=utf-8','cache-control':'no-store',
+          'x-content-type-options':'nosniff','x-frame-options':'DENY'});
+        return response.end(body);
+      }
+      if (secretary&&path==='/api/agent/settings'&&['GET','POST'].includes(method)) {
+        if (request.headers['sec-fetch-site']==='cross-site'||(request.headers.origin&&
+            request.headers.origin!=='http://'+request.headers.host)||
+            (method==='POST'&&request.headers['content-type']?.split(';')[0]!=='application/json')) {
+          throw new HttpError(403,'เปิดหน้าตั้งค่า Agent จากเครื่องนี้');
+        }
+        const filters=new URLSearchParams(url.split('?')[1]);
+        const data=method==='POST'?await readJson(request):Object.fromEntries(filters);
+        const room=data&&findRoom(data.account,data.chat);
+        if (!room) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
+        const account=room.account,chat=room.chatRef;
+        const scoped={account,chat,kind:room.kind};
+        if (method==='GET') return json(response,200,{providers:providers.available,allowSend:agent.allowSend,
+          policy:agent.getPolicy(account,chat),secretaryPolicy:secretary.policy(scoped),work:secretary.settings(scoped),
+          background:agent.background(account,chat),documents:agent.documents(account,chat),driveConfigured:drive.configured});
+        if (data.action==='background') {
+          if (typeof data.body!=='string'||data.body.length>8000) throw new HttpError(400,'บริบทต้องมีไม่เกิน 8,000 ตัวอักษร');
+          agent.setBackground(account,chat,data.body.trim());
+          return json(response,200,{ok:true});
+        }
+        if (data.action==='set-policy'||data.action==='set-work-settings') {
+          return json(response,200,await secretary.handle(scoped,data,agent));
+        }
+        if (['drive-test','drive-import'].includes(data.action)) {
+          if (!secretary.settings(scoped).driveEnabled) throw new HttpError(403,'เปิด Google Drive สำหรับห้องนี้ก่อน');
+          if (data.action==='drive-test') return json(response,200,await drive.check());
+          const file=await drive.read(data.file);
+          if (!secretary.settings(scoped).driveEnabled) throw new HttpError(403,'การนำเข้า Google Drive ถูกปิดสำหรับห้องนี้');
+          try { return json(response,201,{id:agent.addDocument(account,chat,file,file.id),title:file.title}); }
+          catch(error) {
+            if (!['invalid-document','document-limit'].includes(error.message)) throw error;
+            throw new HttpError(400,'เอกสารไม่ครบหรือห้องมีเอกสารเต็มแล้ว');
+          }
+        }
+        throw new HttpError(400,'ไม่รองรับการตั้งค่านี้');
+      }
       if (secretary && method === 'GET' && path === '/secretary') {
         response.writeHead(200, { 'content-type':'text/html; charset=utf-8','cache-control':'no-store',
           'x-content-type-options':'nosniff','x-frame-options':'DENY' });
@@ -555,7 +603,7 @@ export function createWebhookServer({
       }
       throw new HttpError(404, 'Not found');
     } catch (error) {
-      if (!(error instanceof HttpError) && !(error instanceof SecretaryError)) console.error('Webhook request failed');
+      if (!(error instanceof HttpError) && !(error instanceof SecretaryError) && !(error instanceof DriveError)) console.error('Webhook request failed');
       if (!response.headersSent && !response.destroyed) {
         json(response, error.status ?? 500, { error: error.status ? error.message : 'Internal server error' });
       }

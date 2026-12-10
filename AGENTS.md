@@ -16,6 +16,7 @@
 | `inbox.mjs`, `agent-store.mjs` | SQLite, คิวงานถาวร, กันซ้ำ, ขอบเขตความจำและเอกสาร |
 | `agent-providers.mjs` | OpenBot CLI, HTTP adapter, n8n, Dify, OpenAI, Ollama และโหมดทดสอบ |
 | `index.html`, `agent.html` | หน้า Log, Chats และ Agent |
+| `agent-settings.html`, `agent-settings.js`, `google-drive.mjs` | ตั้งค่ารายห้อง บริบท และนำเข้าไฟล์ Drive ผ่าน OAuth ฝั่งเซิร์ฟเวอร์ |
 | `secretary.mjs`, `secretary.html`, `secretary-ui.js` | inbox งาน นัดหมาย ความจำ และสิทธิ์ของเลขารายห้อง |
 | `run-line-agent.ps1`, `agent.test.mjs` | ตัวเฝ้าบริการบน Windows และชุดทดสอบด้วยข้อมูลจำลอง |
 | `SECRETARY.md`, `secretary.test.mjs` | สัญญาตัวเชื่อมและเกณฑ์ทดสอบฟีเจอร์เลขาทั้ง 18 ข้อ |

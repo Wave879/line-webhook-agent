@@ -25,35 +25,20 @@
   @media(max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 <main>
-  <header><h1>LINE WEBHOOK · AGENT</h1><nav aria-label="หน้าหลัก"><a href="/">หน้า Log</a><a href="/chats">ตรวจแชตและกลุ่ม</a><a href="/agent" aria-current="page">Agent</a><a href="/secretary">เลขา</a></nav></header>
+  <header><h1>LINE WEBHOOK · AGENT</h1><nav aria-label="หน้าหลัก"><a href="/">หน้า Log</a><a href="/chats">ตรวจแชตและกลุ่ม</a><a href="/agent" aria-current="page">คิว Agent</a><a href="/secretary">เลขา</a><a id="settings-link" href="/agent/settings">ตั้งค่า Agent</a></nav></header>
   <section aria-label="ตรวจสถานะ Agent">
     <p class="muted" id="health" role="status">กำลังตรวจสถานะ</p>
-    <form id="policy" class="row">
-      <label>ห้อง<select id="room" required></select></label>
-      <label>การทำงาน<select id="mode"><option value="off">เก็บ Log อย่างเดียว</option><option value="draft">ทำร่าง</option><option value="auto">ส่งอัตโนมัติ</option></select></label>
-      <label>AI<select id="provider"></select></label>
-      <label>ข้อความเข้า<select id="trigger"><option value="command">ขึ้นต้นด้วย /ai</option><option value="all">ทุกข้อความ</option></select></label>
-      <button>บันทึกการตั้งค่า</button>
-    </form>
-    <p class="muted">โหมดทดสอบใช้ชุดทดสอบในเครื่องและส่ง LINE ไม่ได้ การเปิดส่งจริงต้องตั้งค่าตัวส่งบนเซิร์ฟเวอร์และอนุญาตห้องก่อน</p>
+    <label>ห้อง<select id="room" required></select></label>
     <p id="feedback" role="status"></p>
   </section>
-  <div class="grid">
     <section>
       <h2>คิวและคำตอบ</h2>
       <form id="draft" class="row"><label>ข้อความใน Log<select id="event" required></select></label><button>สร้างร่างจากข้อความ</button></form>
       <div class="table"><table><thead><tr><th>เวลา</th><th>AI</th><th>สถานะ</th><th>คำตอบ / หลักฐาน</th><th>จัดการ</th></tr></thead><tbody id="jobs"></tbody></table></div>
     </section>
-    <section>
-      <h2>เอกสารสำหรับห้องนี้</h2>
-      <form id="document"><label>ชื่อเอกสาร<input name="title" maxlength="140" required></label>
-      <label>เนื้อหา<textarea name="body" maxlength="60000" required></textarea></label><button>เพิ่มเอกสาร</button></form>
-      <ul id="documents"></ul>
-    </section>
-  </div>
 </main>
 <script>
-  const ui = Object.fromEntries(['room','mode','provider','trigger','event','jobs','documents','health','feedback'].map(id => [id,document.getElementById(id)]));
+  const ui = Object.fromEntries(['room','event','jobs','health','feedback','settings-link'].map(id => [id,document.getElementById(id)]));
   const providers = { demo:'ทดสอบในเครื่อง',openbot:'OpenBot',n8n:'n8n',dify:'Dify',openai:'OpenAI',ollama:'Ollama' };
   const statusNames = { queued:'รอ AI',processing:'กำลังประมวลผล',draft:'ได้ร่าง',reply_queued:'รอส่ง',
     sending:'กำลังส่ง',sent:'พบบันทึกใน LINE',failed:'AI ล้มเหลว',send_failed:'ยืนยันว่าการส่งล้มเหลว',
@@ -111,11 +96,6 @@
         element('td',statusNames[job.status] || job.status),element('td',answer),actions);
       return row;
     }));
-    ui.documents.replaceChildren(...data.documents.map(doc => {
-      const item=element('li',doc.title+' ');
-      action(item,'ลบ','remove-document',{id:doc.id},'ลบเอกสารนี้ออกจากคลังของห้องใช่ไหม?');
-      return item;
-    }));
   }
   async function refresh({ full=false } = {}) {
     if (full) fullRefreshes++;
@@ -126,17 +106,10 @@
     const room=selection();
     const request=++requestNumber;
     const query=room ? '?'+forRoom(room) : '';
+    ui['settings-link'].href='/agent/settings'+query;
     const agent = await get('/api/agent'+query);
     if (request !== requestNumber) return;
     if (full) {
-      ui.provider.replaceChildren(...Object.entries(agent.providers)
-        .map(([id,available])=>new Option(providers[id] ?? id,id,false,false)).map(option=>{
-          option.disabled = !agent.providers[option.value]; return option;
-        }));
-      ui.mode.querySelector('[value="auto"]').disabled = !agent.allowSend;
-      if (agent.policy) {
-        ui.provider.value=agent.policy.provider; ui.mode.value=agent.policy.mode; ui.trigger.value=agent.policy.trigger;
-      }
       if (room) {
         const page=await get('/events?'+forRoom(room));
         if (request !== requestNumber) return;
@@ -151,12 +124,8 @@
     try { await fn(); ui.feedback.textContent='บันทึกแล้ว'; await refresh({full}); }
     catch(error) { ui.feedback.textContent=error.message; }
   }
-  ui.room.onchange=()=>{ui.jobs.replaceChildren(); ui.documents.replaceChildren(); ui.event.replaceChildren(); refresh({full:true}).catch(e=>ui.feedback.textContent=e.message);};
-  document.getElementById('policy').onsubmit=e=>{e.preventDefault();run(()=>change('policy',
-    {mode:ui.mode.value,provider:ui.provider.value,trigger:ui.trigger.value}),true);};
+  ui.room.onchange=()=>{ui.jobs.replaceChildren(); ui.event.replaceChildren(); refresh({full:true}).catch(e=>ui.feedback.textContent=e.message);};
   document.getElementById('draft').onsubmit=e=>{e.preventDefault();run(()=>change('draft',{eventId:ui.event.value}));};
-  document.getElementById('document').onsubmit=e=>{e.preventDefault();const form=e.currentTarget;
-    run(async()=>{await change('add-document',Object.fromEntries(new FormData(form)));form.reset();});};
   async function initialize() {
     const registry=await get('/rooms');
     rooms=new Map(registry.rooms.map(room=>[room.id,room]));

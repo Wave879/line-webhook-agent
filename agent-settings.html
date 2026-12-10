@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ตั้งค่า Agent · LINE Webhook</title>
+<style>
+  @font-face{font-family:Pixelify;src:url('/fonts/PixelifySans.ttf') format('truetype');font-display:swap}
+  :root{color-scheme:dark;--bg:#0b0d0b;--panel:#131713;--edge:#303a30;--fg:#eef3e9;--dim:#b3c0ad;--green:#baf77b}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,sans-serif}
+  main{max-width:1260px;margin:auto;padding:clamp(14px,4vw,46px)}
+  header{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--edge);padding-bottom:18px}
+  h1{font:700 clamp(25px,4vw,42px)/1 Pixelify,monospace;color:var(--green);margin:0}
+  h2{font-size:1.2rem;margin:0 0 8px}h3{font-size:1rem;margin:0 0 8px}p{margin:4px 0 14px;color:var(--dim)}
+  nav{display:flex;gap:12px;flex-wrap:wrap}a{color:var(--green);text-underline-offset:4px}a[aria-current]{color:var(--fg)}
+  .scope{display:grid;gap:6px;max-width:540px;margin:20px 0}.scope select{width:100%}
+  .layout{display:grid;grid-template-columns:205px minmax(0,1fr);gap:24px;align-items:start}
+  aside{position:sticky;top:15px;display:grid;gap:4px;border-left:1px solid var(--edge);padding-left:14px}
+  aside a{padding:7px 0;color:var(--dim)}aside a:hover{color:var(--green)}
+  section{border:1px solid var(--edge);border-radius:7px;padding:clamp(14px,3vw,24px);background:var(--panel);margin-bottom:16px;scroll-margin-top:12px}
+  form{display:grid;gap:10px}.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:10px}
+  label{display:grid;gap:4px;min-width:0}.check{display:flex;align-items:center;gap:8px}.check input{accent-color:var(--green)}
+  input,select,textarea,button{min-width:0;max-width:100%;font:inherit;color:inherit;background:#0e120e;border:1px solid #465245;border-radius:4px;padding:8px 10px}
+  textarea{resize:vertical;width:100%;min-height:115px}button{color:var(--green);width:max-content;cursor:pointer;background:#1c2a18}
+  button:disabled{opacity:.5;cursor:default}:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+  .buttons{display:flex;gap:8px;flex-wrap:wrap}.divider{border-top:1px solid var(--edge);margin-top:18px;padding-top:16px}
+  #notice{position:sticky;bottom:10px;color:var(--green);background:var(--bg);padding:8px 12px;border:1px solid var(--edge);border-radius:4px;margin:0;z-index:1}#notice:empty{visibility:hidden}ul{margin:10px 0 0;padding:0;list-style:none}li{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid var(--edge);padding:8px 0;overflow-wrap:anywhere}
+  @media(max-width:720px){.layout{grid-template-columns:minmax(0,1fr);gap:12px}aside{position:static;display:flex;flex-wrap:wrap;gap:0 14px}}
+</style>
+<main>
+  <header><h1>AGENT SETTINGS</h1><nav aria-label="หน้าหลัก"><a href="/">Log</a><a id="queue-link" href="/agent">คิว Agent</a><a id="secretary-link" href="/secretary">เลขา</a><a href="/agent/settings" aria-current="page">ตั้งค่า Agent</a></nav></header>
+  <label class="scope">ห้องที่ตั้งค่า<select id="room" required></select></label>
+  <div class="layout">
+    <aside aria-label="หัวข้อการตั้งค่า"><a href="#agent">การทำงานและสิทธิ์</a><a href="#work">ปฏิทินและงาน</a><a href="#drive">Google Drive</a><a href="#knowledge">นำเข้าเอกสาร</a><a href="#context">บริบทของ Agent</a></aside>
+    <div id="settings" hidden>
+      <section id="agent"><h2>การทำงานและสิทธิ์</h2>
+        <form id="agent-form">
+          <div class="row"><label>ผู้ประมวลผล AI<select name="provider"></select></label>
+            <label>การทำงาน<select name="mode"><option value="off">เก็บ Log</option><option value="draft">ทำร่าง</option><option value="auto">ส่งอัตโนมัติ</option></select></label>
+            <label>ข้อความที่เรียก Agent<select name="trigger"><option value="command">ขึ้นต้นด้วย /ai</option><option value="all">ทุกข้อความ</option></select></label></div>
+          <p id="send-status"></p><button>บันทึกการทำงาน</button>
+        </form>
+        <form id="permissions-form" class="divider">
+          <label>บทบาทเลขา<select name="role"><option value="observe">ติดตามงาน</option><option value="draft">ร่างและอนุมัติเป็นครั้ง</option><option value="auto">อนุญาตตามโหมด Agent</option></select></label>
+          <div class="row"><label class="check"><input type="checkbox" name="connectorRead">อ่าน Calendar / CRM</label>
+          <label class="check"><input type="checkbox" name="connectorWrite">อนุญาตขอเขียน Calendar / CRM</label>
+          <label class="check"><input type="checkbox" name="media">อ่านสื่อผ่านตัวเชื่อม</label></div>
+          <button>บันทึกสิทธิ์</button>
+        </form>
+      </section>
+      <section id="work"><h2>ปฏิทินและงาน</h2><p id="calendar-status"></p>
+        <form id="work-form"><div class="row"><label>Calendar ID<input name="calendarId" maxlength="240" placeholder="ค่าเริ่มต้นของตัวเชื่อม"></label>
+          <label>ผู้รับผิดชอบเริ่มต้น<input name="defaultOwner" maxlength="120"></label>
+          <label>กำหนดส่งหลังสร้าง (วัน)<input name="defaultDueDays" type="number" min="0" max="365" placeholder="เว้นว่างได้"></label></div>
+          <p>ระบบใช้ค่าเริ่มต้นเมื่อไม่ได้ระบุในงาน ค่า 0 คือวันนี้ เวลา 23:59 น. (ไทย)</p>
+          <div class="buttons"><button>บันทึกปฏิทินและงาน</button><button type="button" id="calendar-check">ทดสอบอ่านปฏิทิน</button></div>
+        </form>
+      </section>
+      <section id="drive"><h2>Google Drive</h2><p id="drive-status"></p>
+        <form id="drive-form"><label class="check"><input type="checkbox" name="driveEnabled">เปิดนำเข้าจาก Drive ในห้องนี้</label>
+          <div class="buttons"><button>บันทึกสิทธิ์ Drive</button><button type="button" id="drive-check">ทดสอบการเชื่อมต่อ</button></div>
+        </form>
+        <form id="drive-import" class="divider"><label>ลิงก์หรือ ID ไฟล์ Google Drive<input name="file" maxlength="1000" required></label>
+          <p>รองรับ Google Docs, TXT, MD, CSV และ JSON นำเข้าเอกสารที่เลือกเข้าคลังของห้อง กดนำเข้าซ้ำเพื่ออัปเดตสำเนา</p><button>นำเข้าจาก Drive</button>
+        </form>
+      </section>
+      <section id="knowledge"><h2>นำเข้าเอกสาร</h2><p>Agent ค้นคลังเอกสารของห้องเพื่อนำส่วนที่เกี่ยวข้องไปใช้ตอบ</p>
+        <form id="knowledge-form"><label>อ่านไฟล์ข้อความ<input type="file" id="local-file" accept=".txt,.md,.csv,.json,text/plain"></label>
+          <label>ชื่อเอกสาร<input name="title" maxlength="140" required></label>
+          <label>เนื้อหาเอกสาร<textarea name="body" maxlength="60000" required></textarea></label><button>บันทึกเข้าคลัง</button>
+        </form>
+        <h3 class="divider">เอกสารในห้องนี้</h3><ul id="documents"></ul>
+      </section>
+      <section id="context"><h2>บริบทของ Agent</h2><p>พื้นหลังที่ Agent เห็นทุกครั้งที่ประมวลผลในห้องนี้ เช่น หน้าที่ของทีม ชื่อโครงการ และคำเฉพาะ</p>
+        <form id="context-form"><label>บริบทประจำห้อง<textarea name="body" maxlength="8000" rows="7"></textarea></label><button>บันทึกบริบท</button></form>
+      </section>
+    </div>
+  </div>
+  <p id="notice" role="status" aria-live="polite"></p>
+</main>
+<script src="/agent-settings.js" defer></script>
+</html>

@@ -32,7 +32,9 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
   const work=await mkdtemp(join(tmpdir(),'line-secretary-tests-'));
   let now=moment, app, base;
   let task, meeting, outgoingId;
-  const providerCalls=[],connectorCalls=[];
+  const providerCalls=[],connectorCalls=[],driveCalls=[];
+  let driveText='คำทดสอบไดรฟ์ DRIVE-01';
+  const driveId='fixture_drive001';
   const downstream=createServer(async(req,res)=>{
     try{
       const chunks=[];for await(const chunk of req)chunks.push(chunk);
@@ -65,7 +67,24 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
   };
   async function start() {
     app=createWebhookServer({desktopSecret:secret,roomsFile:join(work,'rooms.json'),inboxFile:join(work,'log.sqlite'),
-      agentAllowSend:true,agentProviders:provider,agentNow:()=>now,secretaryOptions:{
+      agentAllowSend:true,agentProviders:provider,agentNow:()=>now,driveOptions:{
+        env:{GOOGLE_DRIVE_CLIENT_ID:'test-id',GOOGLE_DRIVE_CLIENT_SECRET:'test-secret',GOOGLE_DRIVE_REFRESH_TOKEN:'test-refresh'},
+        async request(input,options) {
+          const url=new URL(input);
+          driveCalls.push(url);
+          if (url.host==='oauth2.googleapis.com') {
+            assert.equal(options.body.get('grant_type'),'refresh_token');
+            return Response.json({access_token:'fixture-access'});
+          }
+          assert.equal(options.headers.authorization,'Bearer fixture-access');
+          assert.equal(url.host,'www.googleapis.com');
+          if (url.pathname.endsWith('/about')) return Response.json({});
+          if (url.pathname.endsWith('/export')) return new Response(driveText);
+          if (url.pathname.endsWith('/fixture_denied1')) return new Response(null,{status:403});
+          if (url.pathname.endsWith('/fixture_pdf0001')) return Response.json({name:'fixture.pdf',mimeType:'application/pdf'});
+          return Response.json({name:'คู่มือ Drive',mimeType:'application/vnd.google-apps.document'});
+        },
+      },secretaryOptions:{
         env:{SECRETARY_TOOLS_URL:downstreamUrl,SECRETARY_MEDIA_URL:downstreamUrl,SECRETARY_ALLOW_WRITES:'1',
           SECRETARY_CONNECTOR_TOKEN:'fixture-only'},
       }});
@@ -84,6 +103,8 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
   const secretary=(room,action,fields={})=>call('/api/secretary',{...room,action,...fields});
   const state=async room=>(await call('/api/secretary?'+query(room))).data;
   const ai=(room,action,fields={})=>call('/api/agent',{...room,action,...fields});
+  const settings=(room,action,fields={})=>action?call('/api/agent/settings',{...room,action,...fields})
+    :call('/api/agent/settings?'+query(room));
   const aiJobs=async room=>(await call('/api/agent?'+query(room))).data.jobs;
   const send=(room,sequence,text,opts={})=>signed('/webhook',{ownSenderRef:room.account,chatRef:room.chat,chatName:room.name,
     chatIdentity:{kind:room.kind},includeOwn:true,delivery:opts.live?'live':'history',messages:[{
@@ -291,6 +312,55 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.equal((await secretary(group,'approve-write',{id:proposed.id,expectedStatus:'pending'})).status,409);
       assert.equal(connectorCalls.filter(row=>row.key===proposed.id).length,1);
     });
+    await t.test('ตั้งค่า Agent แยกหน้าและแยกบริบทจากคลังเอกสารรายห้อง',async()=>{
+      assert.match(await (await fetch(base+'/agent/settings')).text(),/Google Drive/);
+      assert.equal((await fetch(base+'/agent-settings.js')).status,200);
+      assert.equal((await call('/api/agent/settings',{...group,action:'background',body:'other origin'},{origin:'https://test.invalid'})).status,403);
+      assert.equal((await settings(group,'background',{body:'ใช้คำว่าโครงการดาวเทียม'})).status,200);
+      assert.equal((await settings(group,'background',{body:'x'.repeat(8001)})).status,400);
+      assert.equal((await settings(direct)).data.background,'');
+      await send(group,30,'/ai ทดสอบบริบท',{live:true});
+      await send(direct,31,'/ai ทดสอบบริบท',{live:true});
+      await until(()=>providerCalls,rows=>[30,31].every(seq=>rows.some(row=>row.job.eventId===id(seq))));
+      assert.equal(providerCalls.find(row=>row.job.eventId===id(30)).context.background,'ใช้คำว่าโครงการดาวเทียม');
+      assert.equal(providerCalls.find(row=>row.job.eventId===id(31)).context.background,undefined);
+      assert.ok((await settings(group)).data.documents.every(doc=>doc.title!=='ใช้คำว่าโครงการดาวเทียม'));
+    });
+    await t.test('ค่า Calendar และงานที่บันทึกมีผลต่อห้องที่เลือก',async()=>{
+      assert.equal((await settings(group,'set-work-settings',{defaultDueDays:-1})).status,400);
+      assert.equal((await settings(group,'set-work-settings',{calendarId:'team@example.invalid',defaultOwner:'เลขาทดสอบ',defaultDueDays:0})).status,200);
+      const next=(await secretary(group,'task',{title:'งานตั้งต้น'})).data;
+      assert.equal(next.owner,'เลขาทดสอบ');
+      assert.equal(next.dueAt,Date.parse('2026-09-10T23:59:00+07:00'));
+      assert.equal((await secretary(direct,'task',{title:'งานส่วนตัว'})).data.dueAt,null);
+      assert.equal((await secretary(group,'availability',{start:now,end:now+min,external:true})).status,200);
+      assert.equal(connectorCalls.at(-1).input.calendarId,'team@example.invalid');
+      const offered=(await secretary(group,'meeting',{title:'นัดใหม่',start:now+12*60*min,end:now+13*60*min,attendees:'tester@example.invalid'})).data;
+      const invite=(await secretary(group,'propose-write',{name:'calendar.invite',input:{meetingId:offered.id}})).data;
+      assert.equal(invite.args.calendarId,'team@example.invalid');
+    });
+    await t.test('Drive ตรวจสิทธิ์ นำเข้าไฟล์ที่เลือก อัปเดตซ้ำและค้นเฉพาะห้อง',async()=>{
+      const file='https://docs.google.com/document/d/'+driveId+'/edit';
+      assert.equal((await settings(group,'drive-import',{file})).status,403);
+      assert.equal(driveCalls.length,0);
+      await settings(group,'set-work-settings',{driveEnabled:true});
+      assert.equal((await settings(group,'drive-test')).status,200);
+      assert.equal((await settings(group,'drive-import',{file:'https://example.invalid/document/d/'+driveId})).status,400);
+      assert.equal((await settings(group,'drive-import',{file:'fixture_denied1'})).status,422);
+      assert.equal((await settings(group,'drive-import',{file:'fixture_pdf0001'})).status,422);
+      const doc=await settings(group,'drive-import',{file});
+      assert.equal(doc.status,201);
+      driveText='คำทดสอบไดรฟ์ DRIVE-02';
+      const updated=await settings(group,'drive-import',{file:driveId});
+      assert.equal(updated.data.id,doc.data.id);
+      assert.equal((await settings(group)).data.documents.filter(item=>item.id===doc.data.id).length,1);
+      assert.ok((await secretary(group,'search-knowledge',{query:'คำทดสอบไดรฟ์'})).data.documents.some(item=>item.text.includes('DRIVE-02')));
+      assert.equal((await secretary(direct,'search-knowledge',{query:'คำทดสอบไดรฟ์'})).data.documents.length,0);
+      assert.equal((await settings(direct,'drive-import',{file})).status,403);
+      assert.equal((await settings(group)).data.work.defaultOwner,'เลขาทดสอบ');
+      await settings(group,'set-work-settings',{driveEnabled:false});
+      assert.equal((await settings(group,'drive-test')).status,403);
+    });
     await t.test('ข้อมูลเลขาและสิทธิ์ยังอยู่หลังเปิด SQLite ใหม่',async()=>{
       await close(app);await delay(50);await start();
       const restored=await state(group);
@@ -299,6 +369,10 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.ok(restored.reminders.some(row=>row.kind==='report'));
       assert.ok(restored.audit.some(row=>row.action==='write-recorded'));
       assert.equal(restored.policy.connectorRead,true);
+      const configured=(await settings(group)).data;
+      assert.equal(configured.background,'ใช้คำว่าโครงการดาวเทียม');
+      assert.equal(configured.work.calendarId,'team@example.invalid');
+      assert.ok(configured.documents.some(doc=>doc.title==='คู่มือ Drive'));
     });
   } finally {
     if(app?.listening)await close(app);

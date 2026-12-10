@@ -35,6 +35,9 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
       id TEXT PRIMARY KEY, room TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, createdAt INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS agent_documents_room ON agent_documents(room,createdAt);
+    CREATE TABLE IF NOT EXISTS agent_room_context (
+      room TEXT PRIMARY KEY, body TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS agent_sessions (
       room TEXT NOT NULL, provider TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY(room,provider)
     );
@@ -152,17 +155,27 @@ export function createAgentStore(db, { now = Date.now, allowSend = false } = {})
         ORDER BY eventTime DESC,seq DESC LIMIT 12`).all(job.room,job.seq,job.eventTime,job.seq).reverse();
       const documents = retrieve(job.room,job.input);
       const session = query('SELECT session FROM agent_sessions WHERE room=? AND provider=?').get(job.room,job.provider)?.session;
-      return { history, documents, session, conversationKey: createHash('sha256').update(job.room).digest('hex') };
+      const background = query('SELECT body FROM agent_room_context WHERE room=?').get(job.room)?.body;
+      return { history, documents, session, background, conversationKey: createHash('sha256').update(job.room).digest('hex') };
+    },
+    background(account,chat) {
+      return query('SELECT body FROM agent_room_context WHERE room=?').get(scope(account,chat))?.body ?? '';
+    },
+    setBackground(account,chat,body) {
+      query(`INSERT INTO agent_room_context VALUES(?,?) ON CONFLICT(room) DO UPDATE SET body=excluded.body`)
+        .run(scope(account,chat),body);
     },
     retrieve(account,chat,input) { return retrieve(scope(account,chat),input); },
-    addDocument(account,chat,{title,body}) {
+    addDocument(account,chat,{title,body},driveFileId) {
       if (typeof title !== 'string' || !title.trim() || title.length > 140 || typeof body !== 'string' ||
           !body.trim() || body.length > 60_000) throw new Error('invalid-document');
       const room = scope(account,chat);
-      const id = randomUUID();
+      const id = driveFileId ? 'drive-'+createHash('sha256').update(JSON.stringify([room,driveFileId])).digest('hex') : randomUUID();
       return inTransaction(() => {
-        if (query('SELECT count(*) AS n FROM agent_documents WHERE room=?').get(room).n >= 100) throw new Error('document-limit');
-        query('INSERT INTO agent_documents VALUES (?,?,?,?,?)').run(id,room,title.trim(),body.trim(),now());
+        if (!query('SELECT 1 FROM agent_documents WHERE id=?').get(id) &&
+            query('SELECT count(*) AS n FROM agent_documents WHERE room=?').get(room).n >= 100) throw new Error('document-limit');
+        query(`INSERT INTO agent_documents VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE
+          SET title=excluded.title,body=excluded.body,createdAt=excluded.createdAt`).run(id,room,title.trim(),body.trim(),now());
         return id;
       });
     },

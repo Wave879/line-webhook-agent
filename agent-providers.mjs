@@ -48,6 +48,7 @@ function checkedResult(answer, context, { session, tools = [], citations = [] } 
 
 function prompt(job, context) {
   return JSON.stringify({ question: job.input, previousTurns: context.history, references: context.documents,
+    ...(context.background ? { roomBackground: context.background } : {}),
     ...(context.facts?.length ? { roomFacts: context.facts } : {}) });
 }
 
@@ -204,7 +205,8 @@ export function createProviders(env = process.env, request = fetch) {
       if (job.provider === 'dify') {
         // Bind Dify's user and conversation to a single room, independently of display names.
         const response = await post(options.url,{ user: context.conversationKey, inputs: {},
-          query: job.input, conversation_id: context.session ?? '', response_mode: 'blocking' },options);
+          query: context.background||context.documents.length||context.facts?.length ? prompt(job,context) : job.input,
+          conversation_id: context.session ?? '', response_mode: 'blocking' },options);
         const result = checkedResult(response.answer,context,{ session: response.conversation_id });
         result.citations = [...new Set((response.metadata?.retriever_resources ?? [])
           .map(item => item.document_name).filter(name => typeof name === 'string').map(name => name.slice(0,140)))].slice(0,4);
@@ -212,6 +214,7 @@ export function createProviders(env = process.env, request = fetch) {
       }
       const result = await post(options.url,{ jobId: job.id, conversationKey: context.conversationKey,
         input: job.input, history: context.history, documents: context.documents,
+        ...(context.background ? { roomBackground: context.background } : {}),
         ...(context.facts?.length ? { roomFacts: context.facts } : {}),
         permittedData: { room_message_count: context.messageCount } },options);
       return checkedResult(result.answer,context,{ citations: Array.isArray(result.citations) ? result.citations : [],

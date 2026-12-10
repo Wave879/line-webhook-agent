@@ -44,9 +44,9 @@
 | action | input | ผลสำเร็จ |
 | --- | --- | --- |
 | `crm.lookup` | `query` | `{"summary":"ข้อมูลที่ค้นพบ","reference":"CRM-1"}` |
-| `calendar.availability` | `start`, `end` เป็น epoch ms และ `attendees` | `{"free":true,"summary":"ว่าง"}` |
+| `calendar.availability` | `start`, `end` เป็น epoch ms, `attendees` และ `calendarId` เมื่อห้องระบุ | `{"free":true,"summary":"ว่าง"}` |
 | `crm.create` | `title`, `details` | `{"ok":true,"reference":"CRM-2"}` |
-| `calendar.invite` | `meetingId`, `title`, `start`, `end`, `attendees`, `agenda` | `{"ok":true,"reference":"CAL-1"}` |
+| `calendar.invite` | `meetingId`, `title`, `start`, `end`, `attendees`, `agenda` และ `calendarId` เมื่อห้องระบุ | `{"ok":true,"reference":"CAL-1"}` |
 | `ocr`, `extract-text`, `transcribe` | `mime` และ `base64` จากไฟล์ที่ผู้ดูแลเลือก สูงสุด 512 KiB | `{"text":"ข้อความสมมติที่อ่านได้"}` |
 
 การเขียนต้องมีทั้ง `SECRETARY_ALLOW_WRITES=1` สิทธิ์เขียนรายห้อง และการอนุมัติคำขอแต่ละครั้ง ตัวเชื่อมรับ `Idempotency-Key` เพื่อป้องกันการสร้างซ้ำ หากตอบกลับไม่ชัดเจน ให้คนตรวจผลจากระบบปลายทางก่อน

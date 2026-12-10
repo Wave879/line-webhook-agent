@@ -4,7 +4,19 @@ import { pathToFileURL } from 'node:url';
 import { createWebhookServer } from './server.mjs';
 import { createProviders } from './agent-providers.mjs';
 
-export async function startSecretaryPreview(port=0,{providers=createProviders({}),provider='demo'}={}) {
+const simulatedDrive={
+  env:{GOOGLE_DRIVE_CLIENT_ID:'preview',GOOGLE_DRIVE_CLIENT_SECRET:'preview',GOOGLE_DRIVE_REFRESH_TOKEN:'preview'},
+  async request(input) {
+    const url=new URL(input);
+    if (url.host==='oauth2.googleapis.com') return Response.json({access_token:'preview'});
+    if (url.pathname.endsWith('/about')) return Response.json({});
+    if (!url.pathname.includes('/files/drive_example_01')) return new Response(null,{status:404});
+    if (url.pathname.endsWith('/export')) return new Response('ขั้นตอนอนุมัติรายงานใช้รหัส DRIVE-01');
+    return Response.json({name:'คู่มือ Drive ตัวอย่าง',mimeType:'application/vnd.google-apps.document'});
+  },
+};
+
+export async function startSecretaryPreview(port=0,{providers=createProviders({}),provider='demo',simulateIntegrations=false}={}) {
   const secret=randomBytes(32).toString('hex');
   const account='sender:'+'a'.repeat(24);
   const sender='sender:'+'b'.repeat(24);
@@ -12,7 +24,14 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
     {account,chat:'chat:'+'c'.repeat(24),name:'โครงการตัวอย่าง',kind:'group'},
     {account,chat:'chat:'+'d'.repeat(24),name:'แชตส่วนตัวตัวอย่าง',kind:'direct'},
   ];
-  const server=createWebhookServer({desktopSecret:secret,agentProviders:providers,secretaryOptions:{env:{}}});
+  const server=createWebhookServer({desktopSecret:secret,agentProviders:providers,
+    driveOptions:simulateIntegrations?simulatedDrive:{env:{}},secretaryOptions:simulateIntegrations?{
+      env:{SECRETARY_TOOLS_URL:'http://preview.invalid'},
+      async request(_url,options) {
+        const payload=JSON.parse(options.body);
+        return payload.action==='calendar.availability'?Response.json({free:true,summary:'ปฏิทินจำลองว่าง'}):new Response(null,{status:400});
+      },
+    }:{env:{}}});
   server.listen(port,'127.0.0.1');await once(server,'listening');
   const base='http://127.0.0.1:'+server.address().port;
   async function post(path,data,signed=false){
@@ -42,6 +61,6 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const {base}=await startSecretaryPreview(Number(process.env.SECRETARY_PREVIEW_PORT ?? 3036));
+  const {base}=await startSecretaryPreview(Number(process.env.SECRETARY_PREVIEW_PORT ?? 3036),{simulateIntegrations:true});
   console.log('เลขา LINE · ข้อมูลจำลองในหน่วยความจำ · '+base+'/secretary');
 }

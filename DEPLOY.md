@@ -45,7 +45,7 @@ $env:OPENBOT_AGENT_BINDINGS = @'
 '@
 ```
 
-3. เปิด [หน้า Agent](http://127.0.0.1:3034/agent) เลือกห้องที่เปิด Watch แล้วเลือก OpenBot, **ทำร่าง**, และตัวเรียก `/ai` ทดสอบด้วยข้อความสมมติ ผู้ให้บริการแสดงพร้อมเมื่อ CLI และช่องทาง local automation ใช้ได้ ถ้าไม่ได้ใช้ OpenBot เลือกปลายทาง HTTP จาก [AGENT.md](AGENT.md) เช่น n8n หรือ Dify และเก็บ credential ใน environment ของบริการ
+3. เปิด [หน้าตั้งค่า Agent](http://127.0.0.1:3034/agent/settings) เลือกห้องที่เปิด Watch แล้วเลือก OpenBot, **ทำร่าง**, และตัวเรียก `/ai` ทดสอบด้วยข้อความสมมติ ผู้ให้บริการแสดงพร้อมเมื่อ CLI และช่องทาง local automation ใช้ได้ ถ้าไม่ได้ใช้ OpenBot เลือกปลายทาง HTTP จาก [AGENT.md](AGENT.md) เช่น n8n หรือ Dify และเก็บ credential ใน environment ของบริการ
 
 การสนทนาใน OpenBot เป็นของแต่ละ Agent จึงใช้ Agent คนละตัวต่อห้องจริง ลิงก์แชร์เทมเพลตของ OpenBot ใช้เพิ่ม Agent ส่วน runtime ใช้ ID จาก `openbot-cli list` โดยตรง
 
