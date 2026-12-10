@@ -1,0 +1,7 @@
+.shared-nav{display:flex;flex:1 0 100%;flex-wrap:wrap;gap:6px;align-items:center;font:650 .88rem/1.4 system-ui,sans-serif}
+.shared-nav a{display:inline-flex;align-items:center;padding:7px 10px;color:inherit;background:transparent;border:1px solid transparent;border-radius:6px;text-decoration:none;white-space:nowrap}
+.shared-nav a:hover,.shared-nav a:focus-visible{border-color:currentColor}
+.shared-nav [data-nav-path="/"]{border-color:color-mix(in srgb,currentColor 42%,transparent)}
+.shared-nav [aria-current="page"]{background:color-mix(in srgb,currentColor 13%,transparent);border-color:color-mix(in srgb,currentColor 32%,transparent)}
+.shell>.shared-nav{grid-column:1/-1;padding:8px clamp(14px,3vw,38px);background:var(--card);border-bottom:1px solid var(--line)}
+@media(max-width:480px){.shared-nav{gap:4px}.shared-nav a{padding:6px 7px}}

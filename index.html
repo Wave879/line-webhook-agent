@@ -46,8 +46,6 @@
     header p { margin: 0; color: var(--muted); font-size: .9rem; }
     header a { color: var(--accent); text-decoration: none; border: 1px solid #4c5c40; border-radius: 4px; padding: 7px 12px; display: inline-block; }
     header a:hover { background: #1c261a; }
-    .page-nav { display: flex; flex-wrap: wrap; gap: 7px; font-size: .88rem; }
-    .page-nav a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #13180f; font-weight: 650; }
     h2 { margin: 0 0 12px; font-size: 1.15rem; }
     .grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.25fr); gap: 16px; align-items: start; }
     section { min-width: 0; background: var(--panel); padding: 20px; border: 1px solid var(--line); border-radius: 5px; }
@@ -339,6 +337,8 @@
     const logCount = document.querySelector('#log-count');
     const logSearch = document.querySelector('#log-search');
     const logRoom = document.querySelector('#log-room');
+    const initialLogParams = new URLSearchParams(location.search);
+    let linkedLogRoom = { account:initialLogParams.get('account'), chat:initialLogParams.get('chat') };
     const logType = document.querySelector('#log-type');
     const logPagination = document.querySelector('#log-pagination');
     const logOlder = document.querySelector('#log-older');
@@ -778,6 +778,17 @@
         lastRoomOptions = version;
         if (promptDialog.open) populatePromptRooms(promptRoom.value);
       }
+      if (linkedLogRoom?.account && linkedLogRoom.chat) {
+        const match=options.find(([key])=>{
+          const [account,chat]=JSON.parse(key);
+          return account===linkedLogRoom.account && chat===linkedLogRoom.chat;
+        });
+        if (match) {
+          linkedLogRoom=null;
+          logRoom.value=match[0];
+          syncLogRoom();
+        }
+      }
       return selected !== logRoom.value;
     }
 
@@ -886,22 +897,39 @@
       }
     }
 
+    function goToRoomPage(before) {
+      logBefore = before;
+      if (logPage?.key !== logRoom.value || !logRoom.value) logPage = null;
+      logLoading = !!logRoom.value;
+      renderLog();
+      if (logRoom.value) void refreshRoomPage();
+    }
+
+    function syncLogRoom() {
+      const [account,chat]=logRoom.value ? JSON.parse(logRoom.value) : [];
+      window.setNavigationRoom?.(account,chat);
+      if (!form) {
+        const url = new URL(location.href);
+        url.searchParams.delete('account');
+        url.searchParams.delete('chat');
+        if (account && chat) {
+          url.searchParams.set('account',account);
+          url.searchParams.set('chat',chat);
+        }
+        history.replaceState(null,'',url);
+      }
+      goToRoomPage('');
+    }
+
     if (inbox) {
       for (const [key, label] of Object.entries(types)) logType.add(new Option(label, key));
       logSearch.addEventListener('input', renderLog);
-      function goToRoomPage(before) {
-        logBefore = before;
-        if (logPage?.key !== logRoom.value || !logRoom.value) logPage = null;
-        logLoading = !!logRoom.value;
-        renderLog();
-        if (logRoom.value) void refreshRoomPage();
-      }
-      logRoom.addEventListener('change', () => goToRoomPage(''));
+      logRoom.addEventListener('change', () => { linkedLogRoom=null; syncLogRoom(); });
       logOlder.addEventListener('click', () => goToRoomPage(logPage.next));
       logNewest.addEventListener('click', () => goToRoomPage(''));
       logType.addEventListener('change', renderLog);
       if (!form && location.pathname === '/' && location.hash === '#rooms-panel') {
-        location.replace('/chats');
+        location.replace('/chats'+location.search);
       } else {
         void refreshInbox();
         setInterval(refreshInbox, 3000);
@@ -958,7 +986,11 @@
         list.replaceChildren(...visible.map(room => {
           const row = document.createElement('tr');
           const label = document.createElement('td');
-          label.textContent = room.name;
+          const logLink = document.createElement('a');
+          logLink.href = '/?' + new URLSearchParams({ account:room.account, chat:room.chatRef });
+          logLink.textContent = room.name;
+          logLink.title = 'เปิด Webhook Log ของห้องนี้';
+          label.append(logLink);
           const kind = document.createElement('span');
           kind.className = 'meta';
           kind.textContent = (roomsLabel(room.kind)) + ' · ' + room.chatRef;

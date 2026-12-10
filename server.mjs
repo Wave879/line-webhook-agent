@@ -133,16 +133,19 @@ export function createWebhookServer({
   const desktopPage = mock && desktopSecret ? demoPage
     .replace(/<!-- simulator:start -->[\s\S]*?<!-- simulator:end -->/, '')
     .replaceAll('LINE Webhook Simulator', 'LINE WEBHOOK LOG') : null;
-  const pageNav = current => '<nav class="page-nav" aria-label="หน้าหลัก">' +
-    '<a href="/"' + (current === '/' ? ' aria-current="page"' : '') + '>หน้า Log</a>' +
-    '<a href="/chats"' + (current === '/chats' ? ' aria-current="page"' : '') + '>ตรวจแชตและกลุ่ม</a>' +
-    '<a href="/agent">คิว Agent</a><a href="/secretary">เลขา</a><a href="/agent/settings">ตั้งค่า Agent</a><a href="/workspace">Workspace</a></nav>';
+  const navigation = [
+    ['/','Webhook Log'], ['/chats','ตรวจแชตและกลุ่ม'], ['/workspace','Workspace'],
+    ['/secretary','เลขา'], ['/agent','คิว Agent'], ['/agent/settings','ตั้งค่า Agent'],
+  ];
+  const withNavigation = (page,current) => page.replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/,() =>
+    '<link rel="stylesheet" href="/navigation.css"><nav class="shared-nav" aria-label="เมนูระบบ">'+
+    navigation.map(([path,label])=>`<a href="${path}" data-nav-path="${path}"${current===path?' aria-current="page"':''}>${label}</a>`).join('')+
+    '</nav><script src="/navigation.js"></script>');
   const simulatorPage = demoPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '');
-  const homePage = desktopPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '')
-    .replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/, pageNav('/')) ?? simulatorPage;
-  const chatsPage = desktopPage?.replace(/<!-- inbox:start -->[\s\S]*?<!-- inbox:end -->/, '')
-    .replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/, pageNav('/chats'))
-    .replace('<title>LINE WEBHOOK LOG</title>', '<title>ตรวจแชตและกลุ่ม | LINE WEBHOOK LOG</title>');
+  const desktopSimulatorPage = desktopPage ? withNavigation(simulatorPage,'/simulator') : simulatorPage;
+  const homePage = desktopPage ? withNavigation(desktopPage.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, ''),'/') : simulatorPage;
+  const chatsPage = desktopPage ? withNavigation(desktopPage.replace(/<!-- inbox:start -->[\s\S]*?<!-- inbox:end -->/, '')
+    .replace('<title>LINE WEBHOOK LOG</title>', '<title>ตรวจแชตและกลุ่ม | LINE WEBHOOK LOG</title>'),'/chats') : null;
   const pending = new Set();
   const processed = new Map();
   const senderNames = createSenderNames(mock && desktopSecret ? sendersFile : undefined);
@@ -157,15 +160,18 @@ export function createWebhookServer({
   const secretary = inbox?.secretary;
   const drive = secretary ? createGoogleDrive(driveOptions) : null;
   const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat),{ secretary }) : null;
-  const agentPage = agent ? readFileSync(new URL('./agent.html',import.meta.url),'utf8') : null;
-  const secretaryPage = secretary ? readFileSync(new URL('./secretary.html',import.meta.url),'utf8') : null;
+  const readPage = (file,path) => withNavigation(readFileSync(new URL(file,import.meta.url),'utf8'),path);
+  const agentPage = agent ? readPage('./agent.html','/agent') : null;
+  const secretaryPage = secretary ? readPage('./secretary.html','/secretary') : null;
   const secretaryScript = secretary ? readFileSync(new URL('./secretary-ui.js',import.meta.url),'utf8') : null;
-  const settingsAssets = secretary ? new Map([
-    ['/agent/settings',['text/html',readFileSync(new URL('./agent-settings.html',import.meta.url),'utf8')]],
+  const pageAssets = secretary ? new Map([
+    ['/agent/settings',['text/html',readPage('./agent-settings.html','/agent/settings')]],
     ['/agent-settings.js',['text/javascript',readFileSync(new URL('./agent-settings.js',import.meta.url),'utf8')]],
-    ['/workspace',['text/html',readFileSync(new URL('./workspace.html',import.meta.url),'utf8')]],
+    ['/workspace',['text/html',readPage('./workspace.html','/workspace')]],
     ['/workspace.css',['text/css',readFileSync(new URL('./workspace.css',import.meta.url),'utf8')]],
     ['/workspace.js',['text/javascript',readFileSync(new URL('./workspace.js',import.meta.url),'utf8')]],
+    ['/navigation.css',['text/css',readFileSync(new URL('./navigation.css',import.meta.url),'utf8')]],
+    ['/navigation.js',['text/javascript',readFileSync(new URL('./navigation.js',import.meta.url),'utf8')]],
   ]) : null;
   let senderHeartbeat = null;
   const findRoom = (account,chat) => validRoom(account,chat)
@@ -285,12 +291,12 @@ export function createWebhookServer({
       }
       if (method === 'GET' && url === '/health') return json(response, 200, { ok: true, mode });
       const path = url.split('?')[0];
-      if (settingsAssets&&method==='GET'&&path==='/favicon.ico') {
+      if (pageAssets&&method==='GET'&&path==='/favicon.ico') {
         response.writeHead(204);
         return response.end();
       }
-      if (method==='GET'&&settingsAssets?.has(path)) {
-        const [type,body]=settingsAssets.get(path);
+      if (method==='GET'&&pageAssets?.has(path)) {
+        const [type,body]=pageAssets.get(path);
         response.writeHead(200,{'content-type':type+'; charset=utf-8','cache-control':'no-store',
           'x-content-type-options':'nosniff','x-frame-options':'DENY'});
         return response.end(body);
@@ -518,9 +524,9 @@ export function createWebhookServer({
         senderNames.learnLinks(links);
         return json(response, 200, { accepted: links.length });
       }
-      if (mock && method === 'GET' && (url === '/' || url === '/simulator' || (url === '/chats' && chatsPage))) {
+      if (mock && method === 'GET' && (path === '/' || path === '/simulator' || (path === '/chats' && chatsPage))) {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        return response.end(url === '/chats' ? chatsPage : url === '/' ? homePage : simulatorPage);
+        return response.end(path === '/chats' ? chatsPage : path === '/' ? homePage : desktopSimulatorPage);
       }
       if (mock && method === 'GET' && url === '/fonts/PixelifySans.ttf') {
         response.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'public, max-age=86400' });

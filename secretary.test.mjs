@@ -123,6 +123,17 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.equal((await call('/rooms',{action:'watch',id:room.account+'/'+room.chat,enabled:true})).status,200);
       assert.equal((await ai(room,'policy',{mode:'draft',provider:'n8n',trigger:'command'})).status,200);
     }
+    await t.test('ทุกหน้าหลักใช้เมนูเดียวกันและหน้า Log เปิดด้วยพารามิเตอร์ห้องได้',async()=>{
+      const routes=['/','/chats','/workspace','/secretary','/agent','/agent/settings'];
+      for (const path of [...routes,'/simulator']) {
+        const response=await fetch(base+path+'?'+query(group));
+        assert.equal(response.status,200,path);
+        const page=await response.text();
+        assert.equal((page.match(/>Webhook Log<\/a>/g)??[]).length,1,path);
+        assert.deepEqual([...page.matchAll(/data-nav-path="([^"]+)"/g)].map(match=>match[1]),routes);
+        if(path!=='/simulator') assert.ok(page.includes(`data-nav-path="${path}" aria-current="page"`),path);
+      }
+    });
     await t.test('01 คัดเรื่องด่วน งาน คำถาม และตรวจ @mention',async()=>{
       await send(group,1,'ด่วน ช่วยดูงาน');
       await send(group,2,'ฝากทำรายงาน\nผู้รับผิดชอบ: พนักงานทดสอบ\nกำหนดส่ง: 2026-09-10T11:00:00+07:00');

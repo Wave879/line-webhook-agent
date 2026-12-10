@@ -25,7 +25,7 @@
   @media(max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 <main>
-  <header><h1>LINE WEBHOOK · AGENT</h1><nav aria-label="หน้าหลัก"><a href="/">หน้า Log</a><a href="/chats">ตรวจแชตและกลุ่ม</a><a href="/agent" aria-current="page">คิว Agent</a><a href="/secretary">เลขา</a><a id="settings-link" href="/agent/settings">ตั้งค่า Agent</a></nav></header>
+  <header><h1>LINE WEBHOOK · AGENT</h1><!-- page-nav:start --><!-- page-nav:end --></header>
   <section aria-label="ตรวจสถานะ Agent">
     <p class="muted" id="health" role="status">กำลังตรวจสถานะ</p>
     <label>ห้อง<select id="room" required></select></label>
@@ -38,7 +38,7 @@
     </section>
 </main>
 <script>
-  const ui = Object.fromEntries(['room','event','jobs','health','feedback','settings-link'].map(id => [id,document.getElementById(id)]));
+  const ui = Object.fromEntries(['room','event','jobs','health','feedback'].map(id => [id,document.getElementById(id)]));
   const providers = { demo:'ทดสอบในเครื่อง',openbot:'OpenBot',n8n:'n8n',dify:'Dify',openai:'OpenAI',ollama:'Ollama' };
   const statusNames = { queued:'รอ AI',processing:'กำลังประมวลผล',draft:'ได้ร่าง',reply_queued:'รอส่ง',
     sending:'กำลังส่ง',sent:'พบบันทึกใน LINE',failed:'AI ล้มเหลว',send_failed:'ยืนยันว่าการส่งล้มเหลว',
@@ -106,7 +106,7 @@
     const room=selection();
     const request=++requestNumber;
     const query=room ? '?'+forRoom(room) : '';
-    ui['settings-link'].href='/agent/settings'+query;
+    window.setNavigationRoom(room?.account,room?.chatRef);
     const agent = await get('/api/agent'+query);
     if (request !== requestNumber) return;
     if (full) {

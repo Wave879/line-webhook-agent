@@ -27,7 +27,7 @@
   @media(max-width:720px){.layout{grid-template-columns:minmax(0,1fr);gap:12px}aside{position:static;display:flex;flex-wrap:wrap;gap:0 14px}}
 </style>
 <main>
-  <header><h1>AGENT SETTINGS</h1><nav aria-label="หน้าหลัก"><a href="/">Log</a><a id="queue-link" href="/agent">คิว Agent</a><a id="secretary-link" href="/secretary">เลขา</a><a id="workspace-link" href="/workspace">Workspace</a><a href="/agent/settings" aria-current="page">ตั้งค่า Agent</a></nav></header>
+  <header><h1>AGENT SETTINGS</h1><!-- page-nav:start --><!-- page-nav:end --></header>
   <label class="scope">ห้องที่ตั้งค่า<select id="room" required></select></label>
   <div class="layout">
     <aside aria-label="หัวข้อการตั้งค่า"><a href="#agent">การทำงานและสิทธิ์</a><a href="#work">ปฏิทินและงาน</a><a href="#drive">Google Drive</a><a href="#knowledge">นำเข้าเอกสาร</a><a href="#context">บริบทของ Agent</a></aside>

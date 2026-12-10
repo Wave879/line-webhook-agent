@@ -152,6 +152,7 @@ async function load(room,{silent=false}={}) {
     element('task-filter').value='active';
     set('notice','กำลังโหลดห้อง…');
     history.replaceState(null,'','/workspace?'+args+location.hash);
+    window.setNavigationRoom(room.account,room.chatRef);
     for(const link of document.querySelectorAll('[data-room-link]')) link.href=link.dataset.roomLink+'?'+args;
   }
   const [roomData,agentData]=await Promise.all([json('/api/secretary?'+args),json('/api/agent?'+args)]);

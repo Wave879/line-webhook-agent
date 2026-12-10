@@ -182,9 +182,7 @@ roomPicker.onchange=()=>{
   if (!active) return;
   const query=new URLSearchParams(active);
   history.replaceState(null,'','/agent/settings?'+query+location.hash);
-  element('queue-link').href='/agent?'+query;
-  element('secretary-link').href='/secretary?'+query;
-  element('workspace-link').href='/workspace?'+query;
+  window.setNavigationRoom(active.account,active.chat);
   void run(async()=>{
     state=await json('/api/agent/settings?'+query);
     render();

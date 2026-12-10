@@ -118,6 +118,7 @@ async function refresh(loadEvents=false){
   if(!room)return;
   const token=++generation;
   const query=new URLSearchParams({account:room.account,chat:room.chatRef});
+  window.setNavigationRoom(room.account,room.chatRef);
   const [data,latest]=await Promise.all([json('/api/secretary?'+query),loadEvents?json('/events?'+query):null]);
   if(token!==generation)return;
   if(latest){
@@ -127,7 +128,6 @@ async function refresh(loadEvents=false){
     setOptions('draft-event',rows.filter(row=>row.type==='text'&&!row.sender.own),describe,row=>row.id,'เลือกข้อความ');
     setOptions('media-event',rows.filter(row=>['image','audio','file','video','sticker'].includes(row.type)),describe,row=>row.id,'เลือกสื่อ');
     getEl('agent-link').href='/agent?'+query;
-    getEl('settings-link').href='/agent/settings?'+query;
     getEl('import-link').href='/agent/settings?'+query+'#knowledge';
   }
   render(data);
