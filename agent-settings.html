@@ -30,7 +30,7 @@
   <header><h1>AGENT SETTINGS</h1><!-- page-nav:start --><!-- page-nav:end --></header>
   <label class="scope">ห้องที่ตั้งค่า<select id="room" required></select></label>
   <div class="layout">
-    <aside aria-label="หัวข้อการตั้งค่า"><a href="#agent">การทำงานและสิทธิ์</a><a href="#work">ปฏิทินและงาน</a><a href="#drive">Google Drive</a><a href="#knowledge">นำเข้าเอกสาร</a><a href="#context">บริบทของ Agent</a></aside>
+    <aside aria-label="หัวข้อการตั้งค่า"><a href="#agent">การทำงานและสิทธิ์</a><a href="#work">ปฏิทินและงาน</a><a href="#publication">เผยแพร่งาน</a><a href="#drive">Google Drive</a><a href="#knowledge">นำเข้าเอกสาร</a><a href="#context">บริบทของ Agent</a></aside>
     <div id="settings" hidden>
       <section id="agent"><h2>การทำงานและสิทธิ์</h2>
         <form id="agent-form">
@@ -54,6 +54,12 @@
           <p>ระบบใช้ค่าเริ่มต้นเมื่อไม่ได้ระบุในงาน ค่า 0 คือวันนี้ เวลา 23:59 น. (ไทย)</p>
           <div class="buttons"><button>บันทึกปฏิทินและงาน</button><button type="button" id="calendar-check">ทดสอบอ่านปฏิทิน</button></div>
         </form>
+      </section>
+      <section id="publication"><h2>เผยแพร่งานใน CEO FLOW</h2>
+        <form id="publication-form"><label>ชื่อรายการงานที่คนทั่วไปเห็น<input name="title" maxlength="100"></label>
+          <label class="check"><input type="checkbox" name="enabled">เปิดให้คนทั่วไปดูรายการนี้</label>
+          <p>เลือกงานที่จะให้คนทั่วไปเห็นทีละรายการจากหน้าเลขา ผู้ที่เปิด CEO FLOW เห็นเฉพาะชื่อที่กรอกแยก สถานะ และกำหนดส่ง</p>
+          <button>บันทึกการเผยแพร่</button></form>
       </section>
       <section id="drive"><h2>Google Drive</h2><p id="drive-status"></p>
         <form id="drive-form"><label class="check"><input type="checkbox" name="driveEnabled">เปิดนำเข้าจาก Drive ในห้องนี้</label>

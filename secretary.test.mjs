@@ -125,7 +125,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
     }
     await t.test('ทุกหน้าหลักใช้เมนูเดียวกันและหน้า Log เปิดด้วยพารามิเตอร์ห้องได้',async()=>{
       const routes=['/','/chats','/workspace','/secretary','/agent','/agent/settings'];
-      for (const path of [...routes,'/simulator']) {
+      for (const path of [...routes.filter(path=>path!=='/workspace'),'/simulator']) {
         const response=await fetch(base+path+'?'+query(group));
         assert.equal(response.status,200,path);
         const page=await response.text();
@@ -371,6 +371,43 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.equal((await settings(group)).data.work.defaultOwner,'เลขาทดสอบ');
       await settings(group,'set-work-settings',{driveEnabled:false});
       assert.equal((await settings(group,'drive-test')).status,403);
+    });
+    await t.test('CEO FLOW แยกพอร์ต อ่านได้เฉพาะชื่อที่เผยแพร่ และเพิกถอนงานได้',async()=>{
+      const front=await listen(app.publicWorkspace);
+      const api=front+'/api/workspace';
+      const toJson=async url=>(await fetch(url)).json();
+      assert.deepEqual(await toJson(api),{boards:[]});
+      for(const path of ['/events','/rooms','/chats','/agent','/agent/settings','/secretary','/api/agent','/api/secretary','/navigation.js']) {
+        assert.equal((await fetch(front+path)).status,404,path);
+      }
+      for(const path of ['/webhook','/api/secretary','/api/workspace']) {
+        assert.equal((await fetch(front+path,{method:'POST',body:'{}'})).status,405,path);
+      }
+      const publicPage=await (await fetch(front)).text();
+      assert.doesNotMatch(publicPage,/Webhook Log|\/agent|\/api\/secretary/);
+      const board=await settings(group,'set-public-board',{title:'บอร์ดงานที่เผยแพร่',enabled:true});
+      assert.equal(board.status,200);
+      const boardUrl=api+'?'+new URLSearchParams({board:board.data.publicId});
+      assert.deepEqual(await toJson(api),{boards:[{id:board.data.publicId,title:'บอร์ดงานที่เผยแพร่'}]});
+      assert.deepEqual((await toJson(boardUrl)).tasks,[]);
+      const internal=(await secretary(group,'task',{title:'ข้อมูลหลังบ้านเท่านั้น',owner:'ผู้ดูแลหลังบ้าน',dueAt:now+min})).data;
+      assert.equal((await secretary(direct,'publish-task',{id:internal.id,title:'รายการข้ามห้อง'})).status,404);
+      assert.equal((await secretary(group,'publish-task',{id:internal.id,title:'ส่งเอกสาร'})).status,200);
+      assert.deepEqual(await toJson(boardUrl),{id:board.data.publicId,title:'บอร์ดงานที่เผยแพร่',tasks:[{
+        title:'ส่งเอกสาร',dueAt:now+min,status:'open',
+      }]});
+      await secretary(group,'update-task',{id:internal.id,status:'done'});
+      assert.equal((await toJson(boardUrl)).tasks[0].status,'done');
+      const scoped=await fetch(base+'/workspace?'+query(group),{redirect:'manual'});
+      assert.equal(scoped.status,303);
+      assert.equal(scoped.headers.get('location'),front+'/?board='+board.data.publicId);
+      const unshared=await fetch(base+'/workspace?'+query(direct),{redirect:'manual'});
+      assert.equal(unshared.headers.get('location'),front+'/');
+      await secretary(group,'unpublish-task',{id:internal.id});
+      assert.deepEqual((await toJson(boardUrl)).tasks,[]);
+      await settings(group,'set-public-board',{enabled:false});
+      assert.equal((await fetch(boardUrl)).status,404);
+      assert.deepEqual(await toJson(api),{boards:[]});
     });
     await t.test('ข้อมูลเลขาและสิทธิ์ยังอยู่หลังเปิด SQLite ใหม่',async()=>{
       await close(app);await delay(50);await start();

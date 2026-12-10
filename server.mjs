@@ -13,6 +13,7 @@ import { validRoom } from './agent-store.mjs';
 import { SecretaryError } from './secretary.mjs';
 import { createProviders, startAgentWorker } from './agent-providers.mjs';
 import { createGoogleDrive, DriveError } from './google-drive.mjs';
+import { createWorkspaceServer } from './workspace-server.mjs';
 
 const maxBodyBytes = 256 * 1024;
 const replyUrl = 'https://api.line.me/v2/bot/message/reply';
@@ -117,7 +118,7 @@ function mockPayload(sample) {
 
 export function createWebhookServer({
   secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
-  parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions, driveOptions,
+  parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions, driveOptions, workspacePublicUrl,
 } = {}) {
   if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
   const mock = mode === 'mock';
@@ -158,6 +159,21 @@ export function createWebhookServer({
   const agent = inbox?.agent;
   const providers = agent ? agentProviders ?? createProviders() : null;
   const secretary = inbox?.secretary;
+  const publicOrigin=workspacePublicUrl?new URL(workspacePublicUrl):null;
+  if(publicOrigin&&(!['http:','https:'].includes(publicOrigin.protocol)||publicOrigin.username||publicOrigin.password||
+      publicOrigin.pathname!=='/'||publicOrigin.search||publicOrigin.hash)) throw Error('WORKSPACE_PUBLIC_URL must be an HTTP(S) origin');
+  const publishedBoards=()=>roomRegistry.snapshot().rooms.flatMap(room=>{
+    const scoped={account:room.account,chat:room.chatRef};
+    const board=secretary.publicBoard(scoped);
+    return board?.enabled?[{id:board.publicId,title:board.title,room:scoped}]:[];
+  });
+  const publicWorkspace=secretary?createWorkspaceServer(
+    ()=>publishedBoards().map(({id,title})=>({id,title})),
+    id=>{
+      const board=publishedBoards().find(row=>row.id===id);
+      return board?{id:board.id,title:board.title,tasks:secretary.publicTasks(board.room)}:null;
+    },
+  ):null;
   const drive = secretary ? createGoogleDrive(driveOptions) : null;
   const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat),{ secretary }) : null;
   const readPage = (file,path) => withNavigation(readFileSync(new URL(file,import.meta.url),'utf8'),path);
@@ -167,9 +183,6 @@ export function createWebhookServer({
   const pageAssets = secretary ? new Map([
     ['/agent/settings',['text/html',readPage('./agent-settings.html','/agent/settings')]],
     ['/agent-settings.js',['text/javascript',readFileSync(new URL('./agent-settings.js',import.meta.url),'utf8')]],
-    ['/workspace',['text/html',readPage('./workspace.html','/workspace')]],
-    ['/workspace.css',['text/css',readFileSync(new URL('./workspace.css',import.meta.url),'utf8')]],
-    ['/workspace.js',['text/javascript',readFileSync(new URL('./workspace.js',import.meta.url),'utf8')]],
     ['/navigation.css',['text/css',readFileSync(new URL('./navigation.css',import.meta.url),'utf8')]],
     ['/navigation.js',['text/javascript',readFileSync(new URL('./navigation.js',import.meta.url),'utf8')]],
   ]) : null;
@@ -291,6 +304,18 @@ export function createWebhookServer({
       }
       if (method === 'GET' && url === '/health') return json(response, 200, { ok: true, mode });
       const path = url.split('?')[0];
+      if (publicWorkspace&&method==='GET'&&path==='/workspace') {
+        const local=publicWorkspace.address();
+        const target=publicOrigin?.origin??(local?`http://127.0.0.1:${local.port}`:null);
+        if(!target) throw new HttpError(503,'ยังไม่ได้เปิดเว็บ CEO FLOW สำหรับเช็กงาน');
+        const params=new URLSearchParams(url.split('?')[1]);
+        const room=findRoom(params.get('account'),params.get('chat'));
+        const board=room&&secretary.publicBoard({account:room.account,chat:room.chatRef});
+        const destination=new URL('/',target);
+        if(board?.enabled) destination.searchParams.set('board',board.publicId);
+        response.writeHead(303,{location:destination.href,'cache-control':'no-store','referrer-policy':'no-referrer'});
+        return response.end();
+      }
       if (pageAssets&&method==='GET'&&path==='/favicon.ico') {
         response.writeHead(204);
         return response.end();
@@ -315,13 +340,14 @@ export function createWebhookServer({
         const scoped={account,chat,kind:room.kind};
         if (method==='GET') return json(response,200,{providers:providers.available,allowSend:agent.allowSend,
           policy:agent.getPolicy(account,chat),secretaryPolicy:secretary.policy(scoped),work:secretary.settings(scoped),
-          background:agent.background(account,chat),documents:agent.documents(account,chat),driveConfigured:drive.configured});
+          background:agent.background(account,chat),documents:agent.documents(account,chat),driveConfigured:drive.configured,
+          publicBoard:secretary.publicBoard(scoped)});
         if (data.action==='background') {
           if (typeof data.body!=='string'||data.body.length>8000) throw new HttpError(400,'บริบทต้องมีไม่เกิน 8,000 ตัวอักษร');
           agent.setBackground(account,chat,data.body.trim());
           return json(response,200,{ok:true});
         }
-        if (data.action==='set-policy'||data.action==='set-work-settings') {
+        if (['set-policy','set-work-settings','set-public-board'].includes(data.action)) {
           return json(response,200,await secretary.handle(scoped,data,agent));
         }
         if (['drive-test','drive-import'].includes(data.action)) {
@@ -532,10 +558,6 @@ export function createWebhookServer({
         response.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'public, max-age=86400' });
         return response.end(readFileSync(new URL('./fonts/PixelifySans.ttf', import.meta.url)));
       }
-      if (pageAssets && method === 'GET' && /^\/fonts\/Kanit-(thai|latin)-(400|600|800)\.woff2$/.test(path)) {
-        response.writeHead(200, { 'content-type': 'font/woff2', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' });
-        return response.end(readFileSync(new URL('.'+path, import.meta.url)));
-      }
       if (mock && method === 'POST' && url === '/simulate') {
         if (request.headers['sec-fetch-site'] === 'cross-site') {
           throw new HttpError(403, 'Open the simulator locally');
@@ -627,9 +649,11 @@ export function createWebhookServer({
     }
   });
   if (inbox) server.once('close', () => {
+    publicWorkspace?.close();
     if (agentWorker) void agentWorker.stop().then(() => inbox.close());
     else inbox.close();
   });
+  server.publicWorkspace=publicWorkspace;
   return server;
 }
 
@@ -647,6 +671,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     inboxFile: process.env.LINE_DESKTOP_INBOX_FILE,
     profileGroupId: process.env.LINE_PROFILE_GROUP_ID,
     agentAllowSend: process.env.LINE_AGENT_ALLOW_SEND === '1',
+    workspacePublicUrl: process.env.WORKSPACE_PUBLIC_URL,
     onEvent: mode === 'line-profile' ? record => {
       console.log(JSON.stringify({
         status: record.profileStatus,
@@ -655,6 +680,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }));
     } : undefined,
   });
+  if(process.env.WORKSPACE_PORT) {
+    const workspacePort=Number(process.env.WORKSPACE_PORT);
+    if(!server.publicWorkspace||!Number.isInteger(workspacePort)||workspacePort<1||workspacePort>65535||workspacePort===port) {
+      throw Error('WORKSPACE_PORT needs a separate valid port in desktop mode');
+    }
+    server.publicWorkspace.listen(workspacePort,'127.0.0.1',()=>console.log('CEO FLOW at http://127.0.0.1:%d',workspacePort));
+  }
   server.listen(port, host, () => {
     console.log('LINE webhook (%s) listening at http://%s:%d', mode, host, server.address().port);
   });

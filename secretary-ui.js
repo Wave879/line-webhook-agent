@@ -8,6 +8,7 @@ let state;
 let generation=0;
 let busy=false;
 let editingTask=null;
+let publicTaskId;
 
 function selected() { return rooms.get(getEl('room').value); }
 function element(tag,value='') { return Object.assign(document.createElement(tag),{textContent:value}); }
@@ -61,6 +62,7 @@ function render(data) {
   };
   list('awaiting',data.inbox.awaiting,renderInbox,'ไม่มีเรื่องรอตอบ');
   list('triage',data.inbox.entries.slice(0,35),renderInbox,'ไม่มีข้อความที่ต้องคัดใหม่');
+  const publicLabels=new Map(data.publicLabels.map(row=>[row.id,row.title]));
   list('tasks',data.tasks,task=>{
     const note=[task.title,taskStatus[task.status],task.owner,task.dueAt?displayTime(task.dueAt):null].filter(Boolean).join(' · ');
     const li=element('li',note);
@@ -68,6 +70,20 @@ function render(data) {
     edit.type='button'; edit.onclick=()=>beginTaskEdit(task); li.append(edit);
     if(task.status!=='waiting'&&task.status!=='done')addAction(li,'รอข้อมูล','update-task',{id:task.id,status:'waiting'});
     addAction(li,task.status==='done'?'เปิดอีกครั้ง':'เสร็จแล้ว','update-task',{id:task.id,status:task.status==='done'?'open':'done'});
+    const published=publicLabels.get(task.id);
+    if(published) {
+      li.append(element('small',(data.publicBoard?.enabled?'แสดงใน CEO FLOW · ':'รอเปิดหน้าเช็กงาน · ')+published));
+      addAction(li,'ซ่อนจาก CEO FLOW','unpublish-task',{id:task.id});
+    }
+    const publish=element('button',published?'แก้ชื่อที่เผยแพร่':'เลือกเผยแพร่ใน CEO FLOW');
+    publish.type='button';
+    publish.onclick=()=>{
+      publicTaskId=task.id;
+      getEl('publish-task-form').elements.title.value=published??'';
+      display('publish-task-feedback','');
+      getEl('publish-task-dialog').showModal();
+    };
+    li.append(publish);
     return li;
   });
   setOptions('reminder-task',data.tasks.filter(task=>task.status!=='done'),task=>task.title,task=>task.id,'ไม่ผูกกับงาน');
@@ -133,7 +149,20 @@ async function refresh(loadEvents=false){
   render(data);
 }
 
-async function perform(operation,show){
+getEl('publish-task-cancel').onclick=()=>getEl('publish-task-dialog').close();
+getEl('publish-task-form').onsubmit=async event=>{
+  event.preventDefault();
+  if(busy) return;
+  const button=getEl('publish-task-save');
+  const title=event.currentTarget.elements.title.value;
+  button.disabled=true;
+  display('publish-task-feedback','กำลังบันทึก…');
+  await perform(()=>change('publish-task',{id:publicTaskId,title}),()=>getEl('publish-task-dialog').close(),
+    error=>display('publish-task-feedback',error.message));
+  button.disabled=false;
+};
+
+async function perform(operation,show,onError){
   if(busy)return;
   busy=true;getEl('room').disabled=true;display('notice','กำลังดำเนินการ');
   try {
@@ -141,7 +170,7 @@ async function perform(operation,show){
     display('notice','ดำเนินการแล้ว');
     show?.(result);
     await refresh();
-  }catch(error){display('notice',error.message);await refresh().catch(()=>{});}
+  }catch(error){display('notice',error.message);onError?.(error);await refresh().catch(()=>{});}
   finally{busy=false;getEl('room').disabled=false;}
 }
 

@@ -16,7 +16,7 @@ const simulatedDrive={
   },
 };
 
-export async function startSecretaryPreview(port=0,{providers=createProviders({}),provider='demo',simulateIntegrations=false}={}) {
+export async function startSecretaryPreview(port=0,{providers=createProviders({}),provider='demo',simulateIntegrations=false,publicPort}={}) {
   const secret=randomBytes(32).toString('hex');
   const account='sender:'+'a'.repeat(24);
   const sender='sender:'+'b'.repeat(24);
@@ -60,20 +60,31 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
       const [group,direct]=rooms;
       const hour=3_600_000;
       const now=Date.now();
-      await post('/api/secretary',{...group,action:'task',title:'สรุปความคืบหน้าโครงการ',owner:'ทีมโครงการ',dueAt:now+hour});
-      await post('/api/secretary',{...group,action:'task',title:'ตรวจรายการเอกสารก่อนส่ง',owner:'ปริม',dueAt:now-hour});
-      await post('/api/secretary',{...group,action:'task',title:'เตรียมวาระสำหรับประชุมทีม',owner:'นที',dueAt:now+26*hour});
-      const finished=await post('/api/secretary',{...group,action:'task',title:'รวบรวมข้อมูลรอบแรก',owner:'ปริม',dueAt:now-hour});
-      await post('/api/secretary',{...group,action:'update-task',id:finished.id,status:'done'});
+      await post('/api/agent/settings',{...group,action:'set-public-board',title:'โครงการตัวอย่าง',enabled:true});
+      const sample=[['สรุปความคืบหน้าโครงการ','ทีมโครงการ',hour],['ตรวจรายการเอกสารก่อนส่ง','ปริม',-hour],
+        ['เตรียมวาระสำหรับประชุมทีม','นที',26*hour],['รวบรวมข้อมูลรอบแรก','ปริม',-hour,'done']];
+      for(const [title,owner,offset,status] of sample) {
+        const task=await post('/api/secretary',{...group,action:'task',title,owner,dueAt:now+offset});
+        if(status) await post('/api/secretary',{...group,action:'update-task',id:task.id,status});
+        await post('/api/secretary',{...group,action:'publish-task',id:task.id,title});
+      }
       await post('/api/secretary',{...group,action:'meeting',title:'คุยความคืบหน้ากับทีม',start:now+2*hour,end:now+3*hour});
       await post('/api/secretary',{...direct,action:'task',title:'เตรียมหัวข้อคุยครั้งถัดไป',owner:'บัญชีตัวอย่าง',dueAt:now+24*hour});
       await post('/api/secretary',{...group,action:'agent-draft',eventId:'message:'+('1'.padStart(24,'0')),tone:'internal'});
     }
-    return {server,base,rooms};
+    let publicBase;
+    if(publicPort!==undefined) {
+      server.publicWorkspace.listen(publicPort,'127.0.0.1');
+      await once(server.publicWorkspace,'listening');
+      publicBase='http://127.0.0.1:'+server.publicWorkspace.address().port;
+    }
+    return {server,base,rooms,publicBase};
   }catch(error){server.close();throw error;}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const {base}=await startSecretaryPreview(Number(process.env.SECRETARY_PREVIEW_PORT ?? 3036),{simulateIntegrations:true});
-  console.log('LINE Workspace · ข้อมูลจำลองในหน่วยความจำ · '+base+'/workspace');
+  const {base,publicBase}=await startSecretaryPreview(Number(process.env.SECRETARY_PREVIEW_PORT ?? 3036),{
+    simulateIntegrations:true,publicPort:Number(process.env.SECRETARY_PUBLIC_PREVIEW_PORT ?? 3037),
+  });
+  console.log('Webhook Log · '+base+' · CEO FLOW · '+publicBase+' · ข้อมูลจำลอง');
 }

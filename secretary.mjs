@@ -78,7 +78,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     WHERE account=? AND chat=? AND status IN ('failed','send_failed','send_unknown') ORDER BY seq DESC LIMIT 25`);
   const toolsUrl=env.SECRETARY_TOOLS_URL;
   const mediaUrl=env.SECRETARY_MEDIA_URL;
-  const limitByKind={ fact:100, task:500, reminder:300, meeting:300, attachment:100, request:300, escalation:300, handled:5000 };
+  const limitByKind={ fact:100, task:500, 'public-task':500, reminder:300, meeting:300, attachment:100, request:300, escalation:300, handled:5000 };
 
   function item(room,kind,id) {
     if (typeof id!=='string' || id.length>140) return null;
@@ -120,6 +120,15 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
   function calendarTarget(room) {
     const {calendarId}=settings(room);
     return calendarId?{calendarId}:{};
+  }
+  function publicBoard(room) {
+    return item(room,'publication','board') ?? null;
+  }
+  function publicTasks(room) {
+    const labels=new Map(items(room,'public-task').map(row=>[row.id,row.title]));
+    return items(room,'task').filter(task=>labels.has(task.id)).map(task=>({
+      title:labels.get(task.id), dueAt:task.dueAt, status:task.status,
+    }));
   }
   function summary(room,from,to) {
     const {rows,truncated}=events(room,from,to);
@@ -260,7 +269,7 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     }
     return { policy:policy(room), connectors:{tools:!!toolsUrl,media:!!mediaUrl,
       writes:env.SECRETARY_ALLOW_WRITES==='1'},inbox:inbox(room),
-      tasks:items(room,'task'),reminders:items(room,'reminder').map(row=>{
+      tasks:items(room,'task'),publicBoard:publicBoard(room),publicLabels:items(room,'public-task'),reminders:items(room,'reminder').map(row=>{
         const due=row.state==='scheduled'&&row.dueAt<=now();
         const from=dayStart(row.dueAt);
         return {...row,due,...(due&&row.kind==='report'?{report:summary(room,from,from+dayMs)}:{})};
@@ -303,6 +312,22 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
 
   async function handle(room,data,agent) {
     switch(data.action) {
+      case 'set-public-board': {
+        if(typeof data.enabled!=='boolean') bad('เลือกสถานะการเผยแพร่');
+        const previous=publicBoard(room);
+        const title=data.enabled?requireText(data.title,100):text(data.title,100,previous?.title);
+        return save(room,'publication',{id:'board',publicId:previous?.publicId??randomUUID(),title,enabled:data.enabled},'public-board-changed');
+      }
+      case 'publish-task': {
+        const task=requireItem(room,'task',data.id);
+        return save(room,'public-task',{id:task.id,title:requireText(data.title,140)},'task-published');
+      }
+      case 'unpublish-task': {
+        requireItem(room,'task',data.id);
+        del.run(scope(room),'public-task',data.id);
+        log(room,'task-unpublished',data.id);
+        return {ok:true};
+      }
       case 'set-work-settings': {
         const current=settings(room);
         const {calendarId=current.calendarId,defaultOwner=current.defaultOwner,defaultDueDays=current.defaultDueDays,
@@ -464,5 +489,5 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       default: bad('ไม่รองรับคำสั่งเลขานี้');
     }
   }
-  return { snapshot,handle,policy,settings,recall,answer };
+  return { snapshot,handle,policy,settings,publicBoard,publicTasks,recall,answer };
 }

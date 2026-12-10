@@ -3,7 +3,8 @@ const settings=element('settings');
 const roomPicker=element('room');
 const notice=element('notice');
 const forms={agent:element('agent-form'),permissions:element('permissions-form'),work:element('work-form'),
-  drive:element('drive-form'),import:element('drive-import'),knowledge:element('knowledge-form'),context:element('context-form')};
+  drive:element('drive-form'),import:element('drive-import'),knowledge:element('knowledge-form'),context:element('context-form'),
+  publication:element('publication-form')};
 const providers={demo:'ทดสอบในเครื่อง',openbot:'OpenBot',n8n:'n8n',dify:'Dify',openai:'OpenAI',ollama:'Ollama'};
 const scope=new Map();
 let active;
@@ -81,6 +82,8 @@ function render() {
   element('calendar-status').textContent=state.work.calendarConnected?'ตั้งค่าตัวเชื่อม Calendar บนเซิร์ฟเวอร์แล้ว':'ใช้ปฏิทินในหน้าเลขา · ยังไม่มีตัวเชื่อม Calendar ภายนอก';
   forms.drive.elements.driveEnabled.checked=state.work.driveEnabled;
   forms.context.elements.body.value=state.background;
+  forms.publication.elements.title.value=state.publicBoard?.title??'';
+  forms.publication.elements.enabled.checked=state.publicBoard?.enabled??false;
   forms.knowledge.reset();
   forms.import.reset();
   refreshDrive();
@@ -126,6 +129,10 @@ submit(forms.work,async values=>{
   values.defaultDueDays=values.defaultDueDays===''?null:Number(values.defaultDueDays);
   state.work=await post('/api/agent/settings','set-work-settings',values);
   return 'บันทึกปฏิทินและงานแล้ว';
+});
+submit(forms.publication,async values=>{
+  await post('/api/agent/settings','set-public-board',{title:values.title,enabled:!!values.enabled});
+  return 'บันทึกการเผยแพร่แล้ว';
 });
 element('calendar-check').onclick=()=>void run(async()=>{
   const start=Date.now();
