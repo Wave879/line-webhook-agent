@@ -130,6 +130,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
         assert.equal(response.status,200,path);
         const page=await response.text();
         assert.equal((page.match(/>Webhook Log<\/a>/g)??[]).length,1,path);
+        if(path==='/') assert.match(page,/id="log-connection"/);
         assert.deepEqual([...page.matchAll(/data-nav-path="([^"]+)"/g)].map(match=>match[1]),routes);
         if(path!=='/simulator') assert.ok(page.includes(`data-nav-path="${path}" aria-current="page"`),path);
       }

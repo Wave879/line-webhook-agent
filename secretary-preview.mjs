@@ -24,7 +24,7 @@ export async function startSecretaryPreview(port=0,{providers=createProviders({}
     {account,chat:'chat:'+'c'.repeat(24),name:'โครงการตัวอย่าง',kind:'group'},
     {account,chat:'chat:'+'d'.repeat(24),name:'แชตส่วนตัวตัวอย่าง',kind:'direct'},
   ];
-  const server=createWebhookServer({desktopSecret:secret,agentProviders:providers,
+  const server=createWebhookServer({desktopSecret:secret,agentProviders:providers,preview:true,
     driveOptions:simulateIntegrations?simulatedDrive:{env:{}},secretaryOptions:simulateIntegrations?{
       env:{SECRETARY_TOOLS_URL:'http://preview.invalid'},
       async request(_url,options) {

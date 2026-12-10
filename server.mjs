@@ -119,6 +119,7 @@ function mockPayload(sample) {
 export function createWebhookServer({
   secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
   parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions, driveOptions, workspacePublicUrl,
+  preview = false,
 } = {}) {
   if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
   const mock = mode === 'mock';
@@ -133,7 +134,10 @@ export function createWebhookServer({
   const demoPage = mock ? readFileSync(new URL('./index.html', import.meta.url), 'utf8') : null;
   const desktopPage = mock && desktopSecret ? demoPage
     .replace(/<!-- simulator:start -->[\s\S]*?<!-- simulator:end -->/, '')
-    .replaceAll('LINE Webhook Simulator', 'LINE WEBHOOK LOG') : null;
+    .replaceAll('LINE Webhook Simulator', preview?'LINE WEBHOOK LOG · DEMO':'LINE WEBHOOK LOG') : null;
+  const logStatus = preview
+    ? '<p class="log-connection" data-state="preview"><strong>ข้อมูลจำลอง</strong> · หน้านี้ไม่ดึงข้อความจาก LINE จริง <a href="http://127.0.0.1:3034/">เปิด Webhook Log จริง</a></p>'
+    : '<p id="log-connection" class="log-connection" role="status">กำลังตรวจการรับข้อมูลจาก LINE…</p>';
   const navigation = [
     ['/','Webhook Log'], ['/chats','ตรวจแชตและกลุ่ม'], ['/workspace','Workspace'],
     ['/secretary','เลขา'], ['/agent','คิว Agent'], ['/agent/settings','ตั้งค่า Agent'],
@@ -144,7 +148,8 @@ export function createWebhookServer({
     '</nav><script src="/navigation.js"></script>');
   const simulatorPage = demoPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '');
   const desktopSimulatorPage = desktopPage ? withNavigation(simulatorPage,'/simulator') : simulatorPage;
-  const homePage = desktopPage ? withNavigation(desktopPage.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, ''),'/') : simulatorPage;
+  const homePage = desktopPage ? withNavigation(desktopPage.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '')
+    .replace('<!-- log-connection -->',logStatus),'/') : simulatorPage;
   const chatsPage = desktopPage ? withNavigation(desktopPage.replace(/<!-- inbox:start -->[\s\S]*?<!-- inbox:end -->/, '')
     .replace('<title>LINE WEBHOOK LOG</title>', '<title>ตรวจแชตและกลุ่ม | LINE WEBHOOK LOG</title>'),'/chats') : null;
   const pending = new Set();
