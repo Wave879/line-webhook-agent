@@ -152,7 +152,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         if (!candidate) return null;
         const token = randomUUID();
         query(`UPDATE agent_jobs SET status='processing',attempts=attempts+1,
-          claimToken=?,leaseUntil=?,updatedAt=? WHERE seq=?`).run(token,time+240_000,time,candidate.seq);
+          claimToken=?,leaseUntil=?,updatedAt=? WHERE seq=?`).run(token,time+420_000,time,candidate.seq);
         return byId.get(candidate.id);
       });
     },
@@ -242,7 +242,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         }
         const token = randomUUID();
         query(`UPDATE agent_jobs SET status='sending',claimToken=?,leaseUntil=?,updatedAt=? WHERE id=?`)
-          .run(token,now()+150_000,now(),next.id);
+          .run(token,now()+360_000,now(),next.id);
         const { id,account,chat,roomName,kind,answer } = next;
         return { id,account,chat,roomName,kind,answer,token };
       });

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -69,7 +69,7 @@ async function withMcp(task) {
       if (response.isError) {
         const error = new Error(name + ': ' + (value.code ?? 'tool error'));
         error.sendStatus = value.details?.status ?? value.status ??
-          (name === 'send_message_auto' && value.operationMayHaveCompleted === false ? 'NOT_SENT' : undefined);
+          ((name === 'send_message_auto' || name === 'send_file_auto') && value.operationMayHaveCompleted === false ? 'NOT_SENT' : undefined);
         throw error;
       }
       return { value, content: response.content };
@@ -404,19 +404,77 @@ async function manageRooms(initialRoom) {
   } while (true);
 }
 
-export async function deliverAgentJob(job, call) {
+function isLocalFilePath(path) {
+  return /^[A-Za-z]:[\\/][^:]+$/u.test(path)
+    || (process.platform !== 'win32' && path.startsWith('/') && !path.startsWith('//'));
+}
+
+export function parseAgentDelivery(answer) {
+  const files = [];
+  const textLines = [];
+  for (const line of String(answer ?? '').split(/\r?\n/)) {
+    const match = line.match(/^\s*\[LINE_FILE\]\s+(.+?)\s*$/i);
+    if (match) {
+      const candidate = match[1].replace(/^["'`]|["'`]$/g, '').trim();
+      if (isLocalFilePath(candidate) && !files.includes(candidate) && files.length < 5) files.push(candidate);
+      continue;
+    }
+    textLines.push(line);
+  }
+  return { text: textLines.join('\n').trim(), files };
+}
+
+async function approvedAttachments(files, directory) {
+  if (!files.length) return [];
+  if (!directory || !isLocalFilePath(directory) || !isAbsolute(directory)) return null;
+  const root = await realpath(directory);
+  if (!isLocalFilePath(root) || !(await stat(root)).isDirectory()) return null;
+  const approved = new Set();
+  const inside = file => {
+    const location = relative(root, file);
+    return location && location !== '..' && !location.startsWith('..' + sep) && !isAbsolute(location);
+  };
+  for (const candidate of files) {
+    if (!isAbsolute(candidate) || !inside(resolve(candidate))) return null;
+    const file = await realpath(candidate);
+    if (!isLocalFilePath(file) || !inside(file)) return null;
+    const info = await stat(file);
+    if (!info.isFile() || info.size <= 0) return null;
+    approved.add(file);
+  }
+  return [...approved];
+}
+
+export async function deliverAgentJob(job, call, attachmentDirectory = process.env.LINE_AGENT_ATTACHMENT_DIR) {
   if (!/^[0-9a-f-]{36}$/.test(job?.id) || !/^sender:[a-f0-9]{24}$/.test(job.account) ||
       !/^chat:[a-f0-9]{24}$/.test(job.chat) || !['direct','group'].includes(job.kind) ||
       typeof job.roomName !== 'string' || !job.roomName.trim() || typeof job.answer !== 'string' ||
       !job.answer.trim() || job.answer.length > 3500) return 'refused';
+  const { text, files: requestedFiles } = parseAgentDelivery(job.answer);
+  const files = await approvedAttachments(requestedFiles, attachmentDirectory).catch(() => null);
+  if (!files || (!text && !files.length)) return 'refused';
+  let recorded = false;
   try {
-    const result = await call('send_message_auto',{
-      chatName: job.roomName, chatType: job.kind, message: job.answer, idempotencyKey: 'agent-' + job.id,
-      expectedChatRef: job.chat, expectedOwnSenderRef: job.account,
-    });
-    return result?.status === 'RECORDED_LOCAL' && result.localRecordVerified === true ? 'recorded' : 'unknown';
+    if (text) {
+      const result = await call('send_message_auto',{
+        chatName: job.roomName, chatType: job.kind, message: text, idempotencyKey: 'agent-' + job.id,
+        expectedChatRef: job.chat, expectedOwnSenderRef: job.account,
+      });
+      if (result?.status !== 'RECORDED_LOCAL' || result.localRecordVerified !== true) return 'unknown';
+      recorded = true;
+    }
+    for (let index = 0; index < files.length; index++) {
+      const fileResult = await call('send_file_auto',{
+        chatName: job.roomName, chatType: job.kind, filePath: files[index],
+        idempotencyKey: 'agent-' + job.id + '-file-' + index,
+        expectedChatRef: job.chat, expectedOwnSenderRef: job.account,
+      });
+      if (fileResult?.status !== 'RECORDED_LOCAL' || fileResult.localRecordVerified !== true) return 'unknown';
+      recorded = true;
+    }
+    return 'recorded';
   } catch (error) {
-    return error.sendStatus === 'NOT_SENT' || error.sendStatus === 'DRAFTED' ? 'refused' : 'unknown';
+    return !recorded && (error.sendStatus === 'NOT_SENT' || error.sendStatus === 'DRAFTED') ? 'refused' : 'unknown';
   }
 }
 

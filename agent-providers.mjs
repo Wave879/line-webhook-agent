@@ -122,16 +122,18 @@ function openBotBindings(serialized) {
   return bindings;
 }
 
-async function openBotCli(job,context,{ path, agent, signal }) {
+async function openBotCli(job,context,{ path, agent, signal, timeoutSec = 300, allowTools, attachmentDirectory }) {
   if (!agent) throw providerError('openbot-room-not-bound');
   const requestedCount = /^(?:\[QA\] )?นับข้อความ$/u.test(job.input);
+  const isQa = /^\[QA\]/u.test(job.input) || /คู่มือทดสอบ โครงการตัวอย่าง/.test(JSON.stringify(context.documents ?? []));
   const readOnlyResult = requestedCount
     ? '\nRead-only tool room_message_count result for this room: '+context.messageCount
     : '';
+  const waitSec = Number.isFinite(timeoutSec) && timeoutSec >= 10 ? Math.min(360, Math.round(timeoutSec)) : 300;
   // CLI arguments contain only routing identifiers. The request body is sent on stdin.
-  const child = spawn(process.execPath,[path,'run',agent,'-','--id',job.id,'--wait','--timeout','90s','--json'],{
+  const child = spawn(process.execPath,[path,'run',agent,'-','--id',job.id,'--wait','--timeout',waitSec+'s','--json'],{
     windowsHide:true, stdio:['pipe','pipe','ignore'],
-    signal: signal ? AbortSignal.any([signal,AbortSignal.timeout(100_000)]) : AbortSignal.timeout(100_000),
+    signal: signal ? AbortSignal.any([signal,AbortSignal.timeout((waitSec+15)*1000)]) : AbortSignal.timeout((waitSec+15)*1000),
   });
   const result = await new Promise((resolve,reject)=>{
     const chunks = [];
@@ -140,18 +142,27 @@ async function openBotCli(job,context,{ path, agent, signal }) {
     child.on('error',()=>reject(providerError('openbot-cli-unavailable')));
     child.stdout.on('data',chunk=>{
       bytes+=chunk.length;
-      if (bytes>128_000) { child.kill(); reject(providerError('openbot-cli-response-too-large')); }
+      if (bytes>256_000) { child.kill(); reject(providerError('openbot-cli-response-too-large')); }
       else chunks.push(chunk);
     });
     child.on('close',code=>{
       try { resolve({ code, response:JSON.parse(Buffer.concat(chunks).toString('utf8')) }); }
       catch { reject(providerError('openbot-cli-invalid-json')); }
     });
-    child.stdin.end(instruction+'\nUse only the current JSON, not earlier messages in this OpenBot chat.'
-      +' Answer as a draft. Do not send or open LINE. Do not run any external tools.'
-      +' QA requests contain synthetic facts; do not store them in persistent agent memory.'
-      +' For a QA lookup, answer only the code, time (HH:MM), or integer requested.'
-      +readOnlyResult+'\n'+prompt(job,context));
+    const modeRules = isQa
+      ? 'Use only the current JSON, not earlier messages in this OpenBot chat.'
+        +' Answer as a draft. Do not send or open LINE. Do not run any external tools.'
+        +' QA requests contain synthetic facts; do not store them in persistent agent memory.'
+        +' For a QA lookup, answer only the code, time (HH:MM), or integer requested.'
+      : 'This request came from a bound LINE chat.'
+        +(allowTools ? ' Use only tools explicitly authorized by the bound agent’s configured permissions.' : ' Do not run any external tools.')
+        +' Do not open LINE Desktop or send messages to LINE yourself; the bridge delivers your reply.'
+        +' Keep the reply concise and clear for LINE.'
+        +(allowTools && attachmentDirectory
+          ? ' To attach a file you generated for this request, save it inside '+JSON.stringify(attachmentDirectory)
+            +' and append one [LINE_FILE] <absolute path> line per file.'
+          : ' Reply with text only.');
+    child.stdin.end(instruction+'\n'+modeRules+readOnlyResult+'\n'+prompt(job,context));
   });
   // A wait timeout does not mean OpenBot cancelled the turn; avoid blind repeats.
   if (result.code !== 0 || result.response?.ok !== true) {
@@ -165,6 +176,7 @@ export function createProviders(env = process.env, request = fetch) {
   const endpoint = (key, fallback) => env[key] || fallback;
   const openAiKey = env.LINE_AGENT_OPENAI_KEY || env.OPENAI_API_KEY;
   const openBotPath = env.OPENBOT_CLI_PATH;
+  const openBotTimeoutSec = Number(env.OPENBOT_CLI_TIMEOUT_SEC) || 300;
   const bindings = openBotBindings(env.OPENBOT_AGENT_BINDINGS);
   const automation = env.APPDATA ? join(env.APPDATA,'OpenBot','automation') : null;
   const config = {
@@ -200,7 +212,8 @@ export function createProviders(env = process.env, request = fetch) {
       }
       const options = { ...config[job.provider], request, signal };
       if (job.provider === 'openbot' && !options.url) {
-        return openBotCli(job,context,{ path:openBotPath,agent:bindings.get(job.room),signal });
+        return openBotCli(job,context,{ path:openBotPath,agent:bindings.get(job.room),signal,timeoutSec:openBotTimeoutSec,
+          allowTools:env.OPENBOT_CLI_ALLOW_TOOLS==='1',attachmentDirectory:env.LINE_AGENT_ATTACHMENT_DIR });
       }
       if (job.provider === 'openai') return openAi(job,context,options);
       if (job.provider === 'ollama') return ollama(job,context,options);

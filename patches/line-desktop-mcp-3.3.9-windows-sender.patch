@@ -1,8 +1,50 @@
+diff --git a/src/extensions/line-extensions.mjs b/src/extensions/line-extensions.mjs
+index 9a20886..cd6fd7a 100644
+--- a/src/extensions/line-extensions.mjs
++++ b/src/extensions/line-extensions.mjs
+@@ -135,6 +135,7 @@ export const LINE_TOOL_DESCRIPTORS = [
+   descriptor('send_message_manual', 'Stage literal text for review inside LINE only when the user requests in-LINE staging. For ordinary replies first show the draft in Codex. Never sends; a staged acknowledgment still needs visual review.', { chatName: chat, message: text, chatType:textChatType }, ['chatName', 'message'], uiOnly),
+   descriptor('send_message_auto', 'Send approved plain text once and verify a new own local DB record in this call. Optional expectedChatRef and expectedOwnSenderRef bind a prior selection before GUI input. Name-only sends require global uniqueness. Paired direct sends may use a unique existing chat despite unopened same-name contacts only with independent recent visible context in an already-open titled window; globally unique targets retain automatic opening. RECORDED_LOCAL is local proof, not recipient delivery/read proof. UNCERTAIN retries only check the earlier operation. Reuse idempotencyKey for retries; identical text without a key reuses its recorded result. A new intended repeat needs a new key. May focus LINE.', { chatName: chat, message: text, chatType:textChatType, idempotencyKey:{type:'string',minLength:1,maxLength:160}, expectedChatRef:{type:'string',pattern:'^chat:[0-9a-f]{24}$'}, expectedOwnSenderRef:{type:'string',pattern:'^sender:[0-9a-f]{24}$'} }, ['chatName', 'message'], uiOnly),
+   descriptor('send_file_manual', 'Stage an explicitly approved local file in the named LINE chat picker. Does not click Open or send. Clicking Open is the actual send/upload boundary. Inspect the filename and target before approval/confirmation.', { chatName: chat, filePath: { type: 'string', minLength: 1, maxLength: 4096 }, optionalMessage: draft }, ['chatName', 'filePath'], uiOnly),
++  descriptor('send_file_auto', 'Send one approved local file (image, PDF, document) immediately in the verified LINE chat and confirm a new own local DB record.', { chatName: chat, filePath: { type: 'string', minLength: 1, maxLength: 4096 }, chatType: textChatType, idempotencyKey: { type: 'string', minLength: 1, maxLength: 160 }, expectedChatRef: { type: 'string', pattern: '^chat:[0-9a-f]{24}$' }, expectedOwnSenderRef: { type: 'string', pattern: '^sender:[0-9a-f]{24}$' } }, ['chatName', 'filePath'], uiOnly),
+   descriptor('get_line_capabilities', 'List this bridge’s direct tools, UI-dependent tools, guided workflows and unavailable Windows features. Includes limitations and verification levels; supported by LINE is not the same as live-tested in this bridge.', { mode: { type: 'string', enum: ['all', 'direct', 'uia', 'guided_ui', 'unavailable_windows'], default: 'all' } }),
+   descriptor('get_line_workflow', 'Get the local execution and verification checklist for a LINE visual workflow. This tool provides guidance only; it never creates a poll, album, note, reaction, call, mention or message.', { workflow: { type: 'string', enum: Object.keys(LINE_WORKFLOWS) } }, ['workflow']),
+   {
+@@ -507,6 +508,22 @@ export function createLineExtensions(automation, { ui, now = () => new Date(), f
+     cancel_line_forward: args => forwards().cancel(args),
+     send_message_manual: args => sendText(args, false),
+     send_message_auto: args => sendText(args, true),
++    send_file_auto: async args => {
++      requireChat(args.chatName);
++      requireText(args.filePath, 'filePath', 4096);
++      if (!path.isAbsolute(args.filePath)) throw new LineToolError('LINE_INVALID_ARGUMENT', 'filePath must be absolute.');
++      const stat = await fs.stat(args.filePath);
++      if (!stat.isFile()) throw new LineToolError('LINE_INVALID_ARGUMENT', 'filePath must name a regular file.');
++      const result = await ui.sendFile({
++        chatName: args.chatName, filePath: args.filePath,
++        ...(args.chatType === 'group' ? { chatType: 'group' } : {}),
++        ...(args.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
++        ...(args.expectedChatRef ? { expectedChatRef: args.expectedChatRef } : {}),
++        ...(args.expectedOwnSenderRef ? { expectedOwnSenderRef: args.expectedOwnSenderRef } : {}),
++      });
++      if (result?.success !== true) throw new LineToolError('LINE_SEND_FAILED', result?.error || 'File send failed.', { operationMayHaveCompleted: true });
++      return { ...result, timestamp: now().toISOString() };
++    },
+     send_file_manual: async args => {
+       requireChat(args.chatName);
+       requireText(args.filePath, 'filePath', 4096);
 diff --git a/src/extensions/line-plain-send.mjs b/src/extensions/line-plain-send.mjs
-index 601e34d..5c88b18 100644
+index 601e34d..8bc628b 100644
 --- a/src/extensions/line-plain-send.mjs
 +++ b/src/extensions/line-plain-send.mjs
-@@ -278,7 +278,17 @@ export async function sendPlainText(ui,{chatName,message,chatType,autoSend,idemp
+@@ -1,3 +1,6 @@
++import { execFile as execFileCallback } from 'node:child_process';
++import { promisify } from 'node:util';
++import { fileURLToPath } from 'node:url';
+ import { createHash, randomUUID } from 'node:crypto';
+ import fs from 'node:fs/promises';
+ import path from 'node:path';
+@@ -278,7 +281,17 @@ export async function sendPlainText(ui,{chatName,message,chatType,autoSend,idemp
         if(!autoSend)return;
         // The named DB target and signed-in sender can change while LINE opens
         // or while a draft is staged. Recheck before the fresh pre-Return UI guard.
@@ -21,6 +63,162 @@ index 601e34d..5c88b18 100644
         if(current.chatRef!==before.chatRef || current.chatIdentity?.kind!==chatType
           || current.ownSenderRef!==before.ownSenderRef
           || (pairedDirect && !needsContext && current.chatIdentity?.globalNameUnique!==true))
+@@ -324,3 +337,155 @@ export async function sendPlainText(ui,{chatName,message,chatType,autoSend,idemp
+ function receiptFields({sourceRef,sourceMessageId,sourceTimestamp,sourceStatus}) {
+   return {sourceRef,sourceMessageId,sourceTimestamp,sourceStatus};
+ }
++
++const execFileAsync = promisify(execFileCallback);
++const FILE_DIALOG_SCRIPT = fileURLToPath(new URL('./send-line-file-dialog.ps1', import.meta.url));
++
++async function runLineFileDialog(target, filePath, timeoutMs = 8000) {
++  const pwsh = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
++  try {
++    const { stdout } = await execFileAsync(pwsh, [
++      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
++      '-File', FILE_DIALOG_SCRIPT,
++      '-TargetPid', String(target.pid),
++      '-TargetWindow', String(target.window_id),
++      '-FilePath', filePath,
++      '-TimeoutMs', String(timeoutMs),
++    ], { windowsHide: true, timeout: timeoutMs + 6000 });
++    const parsed = JSON.parse((stdout || '').trim().split(/\r?\n/).at(-1) || '{}');
++    if (parsed.ok !== true) fail(parsed.code || 'LINE_FILE_DIALOG_FAILED', parsed.error || 'LINE file dialog failed.');
++    return parsed;
++  } catch (error) {
++    if (error instanceof LineToolError) throw error;
++    const text = (error?.stdout || '').trim().split(/\r?\n/).at(-1) || '';
++    try {
++      const parsed = JSON.parse(text);
++      if (parsed.code) fail(parsed.code, parsed.error || 'LINE file dialog failed.');
++    } catch {}
++    fail('LINE_FILE_DIALOG_FAILED', error?.message || 'LINE file dialog helper failed.');
++  }
++}
++
++export function matchFileReceipt(before, after, fileName, startedAt) {
++  const capturedAt = Date.parse(after.freshness?.snapshotCapturedAt);
++  if (after.chatRef !== before.chatRef || after.ownSenderRef !== before.ownSenderRef
++    || !after.freshness?.clockOrderValid
++    || !Number.isFinite(capturedAt) || capturedAt < startedAt) return null;
++  const old = new Set(before.messages.map(m => m.sourceRef));
++  const latest = before.messages.at(-1);
++  if (latest && (after.messages.length >= 50 || after.pagination?.hasMore === true)
++    && !after.messages.some(m => m.sourceRef === latest.sourceRef)) return null;
++  const candidates = after.messages.filter(m => m.senderRef === before.ownSenderRef
++    && m.contentType !== 0 && !old.has(m.sourceRef)
++    && m.sourceTimestamp >= Math.max(startedAt - 5000, latest?.sourceTimestamp ?? 0));
++  const exact = candidates.filter(m => m.media?.fileName === fileName || m.text === fileName);
++  return exact.length === 1 ? exact[0] : null;
++}
++
++export async function sendFileAuto(ui, { chatName, filePath, chatType = 'direct', idempotencyKey, expectedChatRef, expectedOwnSenderRef }, {
++  readMessages, readRecord = loadRecord, writeRecord = saveRecord, submitFileDialog = runLineFileDialog,
++} = {}) {
++  const startedAt = Date.now(), deadline = startedAt + 45000;
++  if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) fail('LINE_INVALID_ARGUMENT', 'filePath must be an absolute path.');
++  const stat = await fs.stat(filePath).catch(() => null);
++  if (!stat || !stat.isFile() || stat.size <= 0) fail('LINE_FILE_NOT_FOUND', 'filePath must name an existing non-empty regular file.');
++  const fileName = path.basename(filePath);
++  if (expectedChatRef !== undefined && !/^chat:[0-9a-f]{24}$/u.test(expectedChatRef)) fail('LINE_INVALID_ARGUMENT', 'Invalid expected chat reference.');
++  if (expectedOwnSenderRef !== undefined && !/^sender:[0-9a-f]{24}$/u.test(expectedOwnSenderRef)) fail('LINE_INVALID_ARGUMENT', 'Invalid expected sender reference.');
++  const pairedDirect = hasBoundDirectRefs({ chatType, expectedChatRef, expectedOwnSenderRef });
++  readMessages ??= pairedDirect ? readLocalLineBoundDirectMessages : readLocalLineMessages;
++  const check = () => { if (Date.now() >= deadline) fail('LINE_SEND_TIMEOUT', 'LINE file send reached its deadline.'); };
++  const read = scope => { check(); return readMessages(scope, { runProcess: s => runReaderProcess(s, { timeoutMs: Math.max(1, Math.min(5000, deadline - Date.now())) }) }); };
++  const scope = pairedDirect ? confirmedBoundDirectScope(ui, { chatName, chatType, expectedChatRef, expectedOwnSenderRef }, startedAt)
++    : { chatName, chatType, dateFrom: day(startedAt), dateTo: day(startedAt), messageLimit: 50, mediaMode: 'metadata' };
++  const before = await read({ ...scope, ...(pairedDirect ? {} : { requireUniqueName: true }),
++    ...(expectedChatRef === undefined ? {} : { expectedChatRef }),
++    ...(expectedOwnSenderRef === undefined ? {} : { expectedOwnSenderRef }) });
++  if (expectedChatRef !== undefined && before.chatRef !== expectedChatRef) fail('CHAT_IDENTITY_CHANGED', 'The selected chat changed before LINE file send.');
++  if (expectedOwnSenderRef !== undefined && before.ownSenderRef !== expectedOwnSenderRef) fail('CHAT_ACCOUNT_CHANGED', 'The selected LINE account changed before LINE file send.');
++  if (before.chatIdentity.kind !== chatType) fail('CHAT_TYPE_MISMATCH', 'The requested chat type differs from the local chat.');
++  if (!/^sender:[0-9a-f]{24}$/u.test(before.ownSenderRef ?? '')) fail('LINE_SELF_UNAVAILABLE', 'LINE did not identify the current sender.');
++  if (pairedDirect && (before.chatIdentity.knownNameUnique !== true || typeof before.chatIdentity.globalNameUnique !== 'boolean'))
++    fail('LINE_CHAT_IDENTITY_UNVERIFIED', 'Existing direct identity was not verified.');
++  const needsContext = pairedDirect && !before.chatIdentity.globalNameUnique;
++  const boundScope = { ...scope, expectedChatRef: before.chatRef, expectedOwnSenderRef: before.ownSenderRef };
++  const currentReceiptScope = olderScope => pairedDirect
++    ? { ...boundScope, dateFrom: [boundScope.dateFrom, day(Date.now() - 2 * 86400000)].sort().at(-1), dateTo: day(Date.now()) }
++    : { ...olderScope, expectedChatRef: before.chatRef, expectedOwnSenderRef: before.ownSenderRef, dateTo: day(Date.now()) };
++  const fileKeyDigest = digest(`file:${filePath}:${stat.size}:${Math.floor(stat.mtimeMs)}`);
++  const file = path.join(journalRoot(), `${digest(`${before.ownSenderRef}|${before.chatRef}|file|${idempotencyKey ?? fileKeyDigest}`)}.json`);
++  const old = await readRecord(file);
++  if (old && old.fileDigest !== fileKeyDigest) fail('LINE_SEND_KEY_CONFLICT', 'This send key belongs to a different file.');
++  const receiptResult = (record, found, reused = false) => ({
++    success: true, status: 'RECORDED_LOCAL', operationId: record.operationId,
++    chatName, chatType, filePath, sendDispatched: true, deliveryVerified: false, localRecordVerified: true, reused,
++    sourceRef: found.sourceRef, sourceMessageId: found.sourceMessageId, sourceTimestamp: found.sourceTimestamp,
++    sourceStatus: found.sourceStatus, elapsedMs: Date.now() - startedAt,
++  });
++  if (old?.status === 'RECORDED_LOCAL') return receiptResult(old, old.receipt, true);
++  if (old && !['NOT_SENT', 'RECORDED_LOCAL'].includes(old.status)) {
++    const after = old.scope.dateFrom === scope.dateFrom ? before : await read(currentReceiptScope(old.scope));
++    const found = matchFileReceipt(old.before, after, fileName, old.startedAt);
++    if (found) {
++      old.status = 'RECORDED_LOCAL'; old.receipt = receiptFields(found);
++      let journalPersisted = true;
++      try { await writeRecord(file, old); } catch { journalPersisted = false; }
++      return { ...receiptResult(old, found, true), journalPersisted };
++    }
++    throw new LineToolError('LINE_SEND_UNCERTAIN', 'An earlier operation may have sent this file. No new input was attempted.',
++      { operationMayHaveCompleted: true, sendDispatched: null, status: 'UNCERTAIN', operationId: old.operationId });
++  }
++  const record = { operationId: randomUUID(), startedAt, fileDigest: fileKeyDigest, scope: boundScope, status: 'NOT_SENT',
++    before: { chatRef: before.chatRef, ownSenderRef: before.ownSenderRef, messages: before.messages.map(({ sourceRef, sourceTimestamp }) => ({ sourceRef, sourceTimestamp })) } };
++  let dialogSubmitted = false;
++  let uiError;
++  try {
++    try {
++      await ui.withClient(async rawApi => {
++        const checkInput = () => { check(); if (Date.now() >= deadline - 12000) fail('LINE_SEND_TIMEOUT', 'LINE file input deadline reached.'); };
++        const api = { ...rawApi, call(name, args) { checkInput(); return rawApi.call(name, args); } };
++        const context = needsContext ? await inspectBoundDirect(ui, api, boundScope, before, () => read(boundScope), checkInput, { consumeVisual: true }) : null;
++        const inspected = context?.inspected ?? await openExactChat(ui, api, chatName, chatType, check);
++        const guard = context?.guard ?? createChatGuard(chatName, inspected, ui.ocr, ui.visual);
++        const options = context?.options ?? composerOptions(inspected, guard);
++        const verificationScope = { ...boundScope, ...(pairedDirect ? {} : { requireUniqueName: true }) };
++        const current = await read(verificationScope);
++        if (current.chatRef !== before.chatRef || current.chatIdentity?.kind !== chatType
++          || current.ownSenderRef !== before.ownSenderRef
++          || (pairedDirect && !needsContext && current.chatIdentity?.globalNameUnique !== true))
++          fail('LINE_CHAT_IDENTITY_CHANGED', 'The local chat or sender changed before file picker.');
++        await runUiInput(api, inspected.target, async state => {
++          const composer = findComposer(state, options);
++          checkInput(); record.status = 'FILE_DIALOG_INTENT'; await writeRecord(file, record); checkInput();
++          return { element: composer.element };
++        }, 'hotkey', { keys: ['ctrl', 'o'] }, { guard, postGuard: null, deliveryMode: 'foreground' });
++        dialogSubmitted = true;
++        await submitFileDialog(inspected.target, filePath, 8000);
++      }, { deadline: deadline - 12000 });
++    } catch (error) {
++      if (!dialogSubmitted) throw error;
++      uiError = error;
++    }
++    for (let attempt = 0; attempt < 6; attempt++) {
++      const after = await read(currentReceiptScope(boundScope));
++      const found = matchFileReceipt(record.before, after, fileName, startedAt);
++      if (found) {
++        record.status = 'RECORDED_LOCAL'; record.sendDispatched = true; record.receipt = receiptFields(found);
++        let journalPersisted = true;
++        try { await writeRecord(file, record); } catch { journalPersisted = false; }
++        return { ...receiptResult(record, found), journalPersisted };
++      }
++      if (attempt < 5) await pause([400, 800, 1200, 2000, 3000][attempt]);
++    }
++    throw uiError ?? new Error('No unique new local file record was found after clicking Open.');
++  } catch (error) {
++    record.status = dialogSubmitted ? 'UNCERTAIN' : 'NOT_SENT';
++    record.sendDispatched = dialogSubmitted ? null : false;
++    let journalPersisted = true;
++    try { await writeRecord(file, record); } catch { journalPersisted = false; }
++    throw new LineToolError(error.code ?? (dialogSubmitted ? 'LINE_SEND_UNCERTAIN' : 'LINE_SEND_FAILED'), error.message, {
++      status: record.status, operationId: record.operationId, sendDispatched: record.sendDispatched,
++      journalPersisted, operationMayHaveCompleted: dialogSubmitted, elapsedMs: Date.now() - startedAt,
++    });
++  }
++}
 diff --git a/src/extensions/line-scoped-ocr.mjs b/src/extensions/line-scoped-ocr.mjs
 index d5ba1ea..643f814 100644
 --- a/src/extensions/line-scoped-ocr.mjs
@@ -37,10 +235,36 @@ index d5ba1ea..643f814 100644
    if(scaleX<=0 || scaleY<=0 || scaleX>1.01 || scaleY>1.01
      || Math.abs(scaleX-scaleY)>4/Math.min(bounds.width,bounds.height)) invalid();
 diff --git a/src/extensions/line-ui.mjs b/src/extensions/line-ui.mjs
-index cf7bcc1..f5336f6 100644
+index cf7bcc1..ba872f9 100644
 --- a/src/extensions/line-ui.mjs
 +++ b/src/extensions/line-ui.mjs
-@@ -2455,8 +2455,9 @@ function hasAncestorIndex(element, expectedIndex, byIndex) {
+@@ -31,7 +31,7 @@ import { readLocalLineGuiChatIdentity, readLocalLineGuiCandidateIdentity,
+ import { openKeepChat } from './line-keep-open.mjs';
+ import { DirectChatProof } from './line-direct-proof.mjs';
+ import { GroupChatProof } from './line-group-proof.mjs';
+-import { sendPlainText, openExactChat, readPlainIdentity } from './line-plain-send.mjs';
++import { sendPlainText, sendFileAuto, openExactChat, readPlainIdentity } from './line-plain-send.mjs';
+ import { prepareBoundDirect, confirmBoundDirectContext } from './line-bound-direct.mjs';
+ import { searchDirectCandidate, selectDirectCandidate, hasDirectGeometrySnapshot } from './line-direct-navigation.mjs';
+ import { searchDirectCandidate as searchGroupCandidate,
+@@ -772,6 +772,16 @@ export class LineUi {
+     return this.#run('ui-send-text', () => sendPlainText(this, { chatName, message, autoSend, chatType, idempotencyKey, expectedChatRef, expectedOwnSenderRef }));
+   }
+ 
++  async sendFile({ chatName, filePath, chatType = 'direct', idempotencyKey, expectedChatRef, expectedOwnSenderRef } = {}) {
++    requireChat(chatName);
++    requireText(filePath, 'filePath', 4096);
++    requireChoice(chatType, 'chatType', REPLY_CHAT_TYPES);
++    if (idempotencyKey !== undefined) requireText(idempotencyKey, 'idempotencyKey', 160);
++    if (expectedChatRef !== undefined && !/^chat:[0-9a-f]{24}$/u.test(expectedChatRef)) throw new LineToolError('LINE_INVALID_ARGUMENT', 'expectedChatRef must be an opaque chat reference.');
++    if (expectedOwnSenderRef !== undefined && !/^sender:[0-9a-f]{24}$/u.test(expectedOwnSenderRef)) throw new LineToolError('LINE_INVALID_ARGUMENT', 'expectedOwnSenderRef must be an opaque sender reference.');
++    return this.#run('ui-send-file', () => sendFileAuto(this, { chatName, filePath, chatType, idempotencyKey, expectedChatRef, expectedOwnSenderRef }));
++  }
++
+   async readLegacyHistory({ chatName, pageUpTimes = 10 } = {}) {
+     requireChat(chatName);
+     requireInteger(pageUpTimes, 'pageUpTimes', 1, 50);
+@@ -2455,8 +2465,9 @@ function hasAncestorIndex(element, expectedIndex, byIndex) {
   * Live CUA evidence for a detached LINE chat window: its rich composer is
   * exactly one Edit with a direct Group child named qt_scrollarea_viewport.
   * A separate Search Edit can coexist without this rich-editor child.
@@ -52,7 +276,7 @@ index cf7bcc1..f5336f6 100644
   */
  function findDetachedComposerFallback(state) {
    const edits = state.elements.filter(element => normalized(element.role) === 'edit');
-@@ -2478,7 +2479,8 @@ function findDetachedComposerFallback(state) {
+@@ -2478,7 +2489,8 @@ function findDetachedComposerFallback(state) {
    if (value !== undefined) {
      return { element, value, verification: 'detached-composer-value-readback' };
    }
@@ -139,3 +363,182 @@ index 0000000..3cdfeb6
 +        return None
 +    active = [path for path in candidates if file_owners(path) == {line_pid}]
 +    return active[0] if len(active) == 1 else None
+diff --git a/src/extensions/send-line-file-dialog.ps1 b/src/extensions/send-line-file-dialog.ps1
+new file mode 100644
+index 0000000..952b05a
+--- /dev/null
++++ b/src/extensions/send-line-file-dialog.ps1
+@@ -0,0 +1,173 @@
++param(
++  [Parameter(Mandatory)][int] $TargetPid,
++  [Parameter(Mandatory)][long] $TargetWindow,
++  [Parameter(Mandatory)][string] $FilePath,
++  [int] $TimeoutMs = 8000
++)
++
++$ErrorActionPreference = 'Stop'
++
++if (-not [System.IO.Path]::IsPathRooted($FilePath) -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
++  [Console]::Out.WriteLine('{"ok":false,"code":"LINE_FILE_NOT_FOUND","error":"File does not exist."}')
++  exit 1
++}
++
++Add-Type -TypeDefinition @"
++using System;
++using System.Collections.Generic;
++using System.Runtime.InteropServices;
++using System.Text;
++
++public static class LineFileDialogNative {
++  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
++
++  [DllImport("user32.dll")]
++  public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
++
++  [DllImport("user32.dll")]
++  public static extern bool IsWindowVisible(IntPtr hWnd);
++
++  [DllImport("user32.dll")]
++  public static extern IntPtr GetWindow(IntPtr hWnd, uint command);
++
++  [DllImport("user32.dll")]
++  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
++
++  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
++  public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
++
++  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
++  public static extern IntPtr FindWindowEx(IntPtr parentHandle, IntPtr childAfter, string className, string windowTitle);
++
++  [DllImport("user32.dll")]
++  public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
++
++  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
++  public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
++
++  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
++  public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, StringBuilder lParam);
++
++  [DllImport("user32.dll")]
++  public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
++
++  [DllImport("user32.dll")]
++  public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
++
++  [DllImport("user32.dll")]
++  public static extern bool SetForegroundWindow(IntPtr hWnd);
++
++  public const uint WM_SETTEXT = 0x000C;
++  public const uint WM_GETTEXT = 0x000D;
++  public const uint WM_GETTEXTLENGTH = 0x000E;
++  public const uint BM_CLICK = 0x00F5;
++  public const uint GW_OWNER = 4;
++
++  public static IntPtr FindLineFileDialog(uint targetPid, IntPtr targetWindow) {
++    IntPtr found = IntPtr.Zero;
++    int matches = 0;
++    EnumWindows((hWnd, lParam) => {
++      if (!IsWindowVisible(hWnd) || GetWindow(hWnd, GW_OWNER) != targetWindow) return true;
++      uint pid;
++      GetWindowThreadProcessId(hWnd, out pid);
++      if (pid != targetPid) return true;
++      var cls = new StringBuilder(64);
++      GetClassName(hWnd, cls, cls.Capacity);
++      if (cls.ToString() == "#32770") {
++        IntPtr edit = FindFileNameEdit(hWnd);
++        if (edit != IntPtr.Zero) {
++          found = hWnd;
++          matches++;
++        }
++      }
++      return true;
++    }, IntPtr.Zero);
++    return matches == 1 ? found : IntPtr.Zero;
++  }
++
++  public static IntPtr FindFileNameEdit(IntPtr dialog) {
++    IntPtr cbEx = FindWindowEx(dialog, IntPtr.Zero, "ComboBoxEx32", null);
++    if (cbEx != IntPtr.Zero) {
++      IntPtr cb = FindWindowEx(cbEx, IntPtr.Zero, "ComboBox", null);
++      if (cb != IntPtr.Zero) {
++        IntPtr ed = FindWindowEx(cb, IntPtr.Zero, "Edit", null);
++        if (ed != IntPtr.Zero) return ed;
++      }
++    }
++    IntPtr directEdit = FindWindowEx(dialog, IntPtr.Zero, "Edit", null);
++    if (directEdit != IntPtr.Zero) return directEdit;
++    IntPtr item = GetDlgItem(dialog, 1148);
++    if (item != IntPtr.Zero) {
++      IntPtr cb = FindWindowEx(item, IntPtr.Zero, "ComboBox", null);
++      if (cb != IntPtr.Zero) {
++        IntPtr ed = FindWindowEx(cb, IntPtr.Zero, "Edit", null);
++        if (ed != IntPtr.Zero) return ed;
++      }
++      return item;
++    }
++    return IntPtr.Zero;
++  }
++
++  public static string GetControlText(IntPtr hWnd) {
++    int len = (int)SendMessage(hWnd, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero);
++    var sb = new StringBuilder(Math.Max(len + 2, 16));
++    SendMessage(hWnd, WM_GETTEXT, (IntPtr)(sb.Capacity), sb);
++    return sb.ToString();
++  }
++}
++"@
++
++$sw = [System.Diagnostics.Stopwatch]::StartNew()
++$ownerWindow = [IntPtr]::new($TargetWindow)
++$dialog = [IntPtr]::Zero
++while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
++  $dialog = [LineFileDialogNative]::FindLineFileDialog([uint32]$TargetPid, $ownerWindow)
++  if ($dialog -ne [IntPtr]::Zero) { break }
++  Start-Sleep -Milliseconds 120
++}
++
++if ($dialog -eq [IntPtr]::Zero) {
++  [Console]::Out.WriteLine('{"ok":false,"code":"LINE_FILE_DIALOG_NOT_FOUND","error":"LINE file open dialog did not appear."}')
++  exit 1
++}
++
++$edit = [LineFileDialogNative]::FindFileNameEdit($dialog)
++if ($edit -eq [IntPtr]::Zero) {
++  [Console]::Out.WriteLine('{"ok":false,"code":"LINE_FILE_EDIT_NOT_FOUND","error":"File name input box not found in LINE dialog."}')
++  exit 1
++}
++
++[void][LineFileDialogNative]::SetForegroundWindow($dialog)
++[void][LineFileDialogNative]::SendMessage($edit, [LineFileDialogNative]::WM_SETTEXT, [IntPtr]::Zero, $FilePath)
++Start-Sleep -Milliseconds 80
++$readback = [LineFileDialogNative]::GetControlText($edit)
++if ($readback -ne $FilePath) {
++  [Console]::Out.WriteLine('{"ok":false,"code":"LINE_FILE_READBACK_MISMATCH","error":"File path readback did not match."}')
++  exit 1
++}
++
++$openBtn = [LineFileDialogNative]::GetDlgItem($dialog, 1)
++if ($openBtn -eq [IntPtr]::Zero -or [LineFileDialogNative]::FindLineFileDialog([uint32]$TargetPid, $ownerWindow) -ne $dialog) {
++  [Console]::Out.WriteLine('{"ok":false,"code":"LINE_FILE_OPEN_BUTTON_NOT_FOUND","error":"Open button not found in LINE dialog."}')
++  exit 1
++}
++
++[void][LineFileDialogNative]::PostMessage($openBtn, [LineFileDialogNative]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
++
++$closeDeadline = [System.Diagnostics.Stopwatch]::StartNew()
++$closed = $false
++while ($closeDeadline.ElapsedMilliseconds -lt 4000) {
++  Start-Sleep -Milliseconds 150
++  if (-not [LineFileDialogNative]::IsWindowVisible($dialog)) {
++    $closed = $true
++    break
++  }
++}
++
++if (-not $closed) {
++  [Console]::Out.WriteLine('{"ok":false,"code":"LINE_FILE_DIALOG_STILL_OPEN","error":"LINE file dialog did not close after clicking Open."}')
++  exit 1
++}
++
++[Console]::Out.WriteLine('{"ok":true,"dialogClosed":true}')
++exit 0

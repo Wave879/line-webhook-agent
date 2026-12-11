@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { createWebhookServer } from './server.mjs';
 import { createProviders } from './agent-providers.mjs';
-import { deliverAgentJob } from './desktop-bridge.mjs';
+import { deliverAgentJob, parseAgentDelivery } from './desktop-bridge.mjs';
 
 const secret = 'agent-test-fixture';
 const account = 'sender:' + 'a'.repeat(24);
@@ -29,7 +29,7 @@ test('native OpenBot CLI adapter binds the room and passes input on stdin',async
     await writeFile(cli, `
       import assert from 'node:assert/strict';
       const args=process.argv.slice(2);
-      assert.deepEqual(args,['run','fixture-agent','-','--id','fixture-job','--wait','--timeout','90s','--json']);
+      assert.deepEqual(args,['run','fixture-agent','-','--id','fixture-job','--wait','--timeout','300s','--json']);
       const chunks=[];
       for await (const chunk of process.stdin) chunks.push(chunk);
       assert.match(Buffer.concat(chunks).toString(), /fixture-statement/);
@@ -260,7 +260,7 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     await push(group,18,'@Ai+m send unknown');
     await jobStatus(group,18,'reply_queued');
     const uncertain = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
-    now+=151_000;
+    now+=361_000;
     assert.equal((await signed('/api/agent/outbox',{action:'claim'})).data.job,null);
     await jobStatus(group,18,'send_unknown');
     await push(group,19,'@Ai+m later reply');
@@ -276,4 +276,43 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     await new Promise(resolve=>vendor.close(resolve));
     await rm(work,{recursive:true,force:true});
   }
+});
+
+test('deliverAgentJob sends only attachments inside the configured directory', async t => {
+  const parsed = parseAgentDelivery('สรุปให้แล้วครับ\n[LINE_FILE] C:\\temp\\slides.pdf\n[LINE_FILE] "C:\\temp\\img 1.png"');
+  assert.equal(parsed.text, 'สรุปให้แล้วครับ');
+  assert.deepEqual(parsed.files, ['C:\\temp\\slides.pdf', 'C:\\temp\\img 1.png']);
+  const work = await mkdtemp(join(tmpdir(),'line-agent-files-'));
+  t.after(() => rm(work,{recursive:true,force:true}));
+  const folder = join(await realpath(work),'outgoing');
+  await mkdir(folder);
+  const filePath = join(folder,'slides.pdf');
+  const outside = join(work,'private.pdf');
+  await writeFile(filePath,'generated test file');
+  await writeFile(outside,'outside the delivery folder');
+
+  const calls = [];
+  const call = async (name, args) => {
+    calls.push({ name, args });
+    return { status: 'RECORDED_LOCAL', localRecordVerified: true };
+  };
+  const job = {
+    id: '11111111-2222-3333-4444-555555555555',
+    account: group.account,
+    chat: group.chat,
+    kind: 'group',
+    roomName: group.name,
+    answer: 'พร้อมส่งครับ\n[LINE_FILE] '+filePath,
+  };
+  assert.equal(await deliverAgentJob(job,call,''),'refused');
+  assert.equal(await deliverAgentJob({...job,answer:'[LINE_FILE] '+outside},call,folder),'refused');
+  assert.equal(calls.length,0);
+  const status = await deliverAgentJob(job, call, folder);
+  assert.equal(status, 'recorded');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].name, 'send_message_auto');
+  assert.equal(calls[0].args.message, 'พร้อมส่งครับ');
+  assert.equal(calls[1].name, 'send_file_auto');
+  assert.equal(calls[1].args.filePath, filePath);
+  assert.equal(calls[1].args.idempotencyKey, 'agent-11111111-2222-3333-4444-555555555555-file-0');
 });
