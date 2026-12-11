@@ -10,6 +10,7 @@ import test from 'node:test';
 import { createWebhookServer } from '../server.mjs';
 import { createProviders } from '../src/agent/agent-providers.mjs';
 import { deliverAgentJob, parseAgentDelivery } from '../desktop-bridge.mjs';
+import { readRuntimeEnv } from '../src/runtime-env.mjs';
 
 const secret = 'agent-test-fixture';
 const account = 'sender:' + 'a'.repeat(24);
@@ -17,6 +18,14 @@ const sender = 'sender:' + 'b'.repeat(24);
 const group = { account,chat:'chat:'+'c'.repeat(24),name:'โครงการ ABC',kind:'group' };
 const direct = { account,chat:'chat:'+'d'.repeat(24),name:'แชตทดสอบส่วนตัว',kind:'direct' };
 const eventId = sequence => 'message:' + sequence.toString(16).padStart(24,'0');
+
+test('runtime ENV reports invalid values without exposing credentials',()=>{
+  assert.equal(readRuntimeEnv({}).port,3000);
+  assert.throws(()=>readRuntimeEnv({PORT:'not-a-port'}),/PORT/);
+  assert.throws(()=>readRuntimeEnv({PORT:'3038',WORKSPACE_PORT:'3038',LINE_DESKTOP_BRIDGE_SECRET:'fixture'}),/WORKSPACE_PORT/);
+  assert.throws(()=>readRuntimeEnv({LINE_AGENT_ALLOW_SEND:'1'}),/LINE_AGENT_SEND_ROOM/);
+  assert.throws(()=>readRuntimeEnv({OPENBOT_AGENT_BINDINGS:'bad-json-fixture'}),/^Error: OPENBOT_AGENT_BINDINGS must be valid JSON$/);
+});
 
 test('native OpenBot CLI adapter binds the room and passes input on stdin',async () => {
   const work = await mkdtemp(join(tmpdir(),'line-openbot-cli-'));
@@ -29,33 +38,53 @@ test('native OpenBot CLI adapter binds the room and passes input on stdin',async
     await writeFile(cli, `
       import assert from 'node:assert/strict';
       const args=process.argv.slice(2);
+      if(args[0]==='list') {
+        assert.deepEqual(args,['list','--json']);
+        process.stdout.write(JSON.stringify({ok:true,agents:[{id:'fixture-agent',name:'Fixture agent'}]}));
+        process.exit(0);
+      }
       assert.deepEqual(args,['run','fixture-agent','-','--id','fixture-job','--wait','--timeout','300s','--json']);
       const chunks=[];
       for await (const chunk of process.stdin) chunks.push(chunk);
       const packet=Buffer.concat(chunks);
       assert.ok(packet.length<=24_000);
       const body=JSON.parse(packet.toString().split('\\n').at(-1));
+      if(body.question==='fixture refusal') {
+        process.stdout.write(JSON.stringify({ok:false,error:'413 request body too large · private fixture data'}));
+        process.exit(1);
+      }
       assert.equal(body.question,'fixture-statement');
       assert.ok(body.previousTurns.length<=4);
       if(body.previousTurns.length){
         assert.match(body.previousTurns.at(-1).input,/^turn-11/);
         assert.equal(body.references.length,1);
       }
-      process.stdout.write(JSON.stringify({ok:true,answer:'fixture-cli-answer'}));
+      process.stdout.write(JSON.stringify({ok:true,answer:'fixture-cli-answer',deliveryId:'fixture-delivery-id'}));
     `);
     const binding = { account:group.account,chat:group.chat,agent:'fixture-agent' };
     const providers = createProviders({ APPDATA:work, OPENBOT_CLI_PATH:cli,
       OPENBOT_AGENT_BINDINGS:JSON.stringify([binding]) });
     assert.equal(providers.available.openbot,true);
+    assert.equal((await providers.openbotHealth()).state,'ready');
     const job = { id:'fixture-job',room:JSON.stringify([group.account,group.chat]),
       provider:'openbot',input:'fixture-statement' };
     const context = { documents:[],history:[],messageCount:0 };
-    assert.equal((await providers.run(job,context)).answer,'fixture-cli-answer');
+    const result=await providers.run(job,context);
+    assert.equal(result.answer,'fixture-cli-answer');
+    assert.equal(result.details.deliveryId,'fixture-delivery-id');
+    assert.ok(result.details.requestBytes>0);
     const longThai='ทดสอบข้อมูลยาว'.repeat(250);
     const longContext={...context,
       history:Array.from({length:12},(_,i)=>({input:'turn-'+i+' '+longThai, answer:longThai,status:'sent'})),
       documents:[{id:'fixture-reference',title:'fixture reference',text:longThai.slice(0,900)}]};
     assert.equal((await providers.run(job,longContext)).answer,'fixture-cli-answer');
+    await assert.rejects(providers.run({...job,input:'fixture refusal'},context),error=>{
+      assert.equal(error.code,'openbot-request-too-large');
+      assert.equal(error.details.retrySafe,true);
+      assert.ok(error.details.requestBytes>0);
+      assert.doesNotMatch(JSON.stringify(error.details),/private fixture data/);
+      return true;
+    });
     await assert.rejects(providers.run({...job,room:JSON.stringify([direct.account,direct.chat])},context),
       { code:'openbot-room-not-bound' });
     assert.throws(()=>createProviders({ OPENBOT_CLI_PATH:cli,OPENBOT_AGENT_BINDINGS:JSON.stringify([
@@ -134,6 +163,16 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     LINE_AGENT_OPENAI_URL:url+'/openai',LINE_AGENT_OPENAI_KEY:'fixture-key',LINE_AGENT_OPENAI_MODEL:'fixture',
     LINE_AGENT_OLLAMA_URL:url+'/ollama',LINE_AGENT_OLLAMA_MODEL:'fixture',
   });
+  let recoverableAiFailure = true;
+  const originalRun = providers.run;
+  providers.run = (job,...args) => {
+    if (job.input==='fixture retry AI' && recoverableAiFailure) {
+      recoverableAiFailure=false;
+      throw Object.assign(new Error('fixture provider refusal'), {code:'openbot-request-too-large',
+        details:{requestBytes:32000,state:'request-too-large',retrySafe:true}});
+    }
+    return originalRun(job,...args);
+  };
   let server;
   let base;
   async function start(allowSend) {
@@ -254,6 +293,16 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal((await configure(direct,{action:'approve',id:otherDraft.id})).status,409);
     await push(group,17,'@Ai+m test output');
     await jobStatus(group,17,'reply_queued');
+    await close();
+    await start(true);
+    assert.equal((await fetch(base+'/status')).status,200);
+    assert.equal((await call('/api/status')).data.watch.verified,false);
+    const deferred = (await signed('/api/agent/outbox',{action:'claim'})).data;
+    assert.deepEqual(deferred,{job:null,waiting:'line-inventory'});
+    await jobStatus(group,17,'reply_queued');
+    assert.equal((await signed('/rooms/bridge',{type:'heartbeat'})).data.inventoryRequired,true);
+    await register(group);
+    assert.equal((await call('/api/status')).data.watch.verified,true);
     const outbound = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
     assert.equal(outbound.chat,group.chat);
     assert.equal(outbound.account,account);
@@ -271,7 +320,17 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     const retried = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
     assert.equal(retried.id,outbound.id);
     assert.notEqual(retried.token,outbound.token);
-    const status = await deliverAgentJob(retried,async (tool,args)=>{
+    const lineEvidence={};
+    const waitingLine = await deliverAgentJob(retried,async()=>{
+      throw Object.assign(new Error('Closed chat cannot be verified'),{code:'LINE_CHAT_UNVERIFIED',sendStatus:'NOT_SENT'});
+    },'',lineEvidence);
+    assert.equal(waitingLine,'waiting-line');
+    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:retried.id,token:retried.token,status:waitingLine,...lineEvidence})).status,200);
+    assert.equal((await jobStatus(group,17,'reply_queued')).sendCode,'LINE_CHAT_UNVERIFIED');
+    now+=30_000;
+    const reopened = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
+    assert.equal(reopened.id,outbound.id);
+    const status = await deliverAgentJob(reopened,async (tool,args)=>{
       assert.equal(tool,'send_message_auto');
       assert.equal(args.expectedChatRef,group.chat);
       assert.equal(args.expectedOwnSenderRef,account);
@@ -281,7 +340,7 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal(status,'recorded');
     assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:outbound.id,token:'wrong',status})).status,409);
     assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:outbound.id,token:outbound.token,status})).status,409);
-    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:retried.id,token:retried.token,status})).status,200);
+    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:reopened.id,token:reopened.token,status})).status,200);
     await jobStatus(group,17,'sent');
 
     await push(group,18,'@Ai+m send unknown');
@@ -296,8 +355,28 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal((await configure(group,{action:'resolve-send',id:uncertain.id,recorded:false})).status,200);
     const after = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
     assert.notEqual(after.id,uncertain.id);
-    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:after.id,token:after.token,status:'refused'})).status,200);
-    await jobStatus(group,19,'send_failed');
+    const evidence={};
+    const refused=await deliverAgentJob(after,async()=>{
+      throw Object.assign(new Error('fixture refusal'),{code:'LINE_DRAFT_UNREADABLE',sendStatus:'NOT_SENT'});
+    },'',evidence);
+    assert.deepEqual(evidence,{code:'LINE_DRAFT_UNREADABLE',provenUnsent:true});
+    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:after.id,token:after.token,status:refused,...evidence})).status,200);
+    assert.equal((await jobStatus(group,19,'send_failed')).canRetry,true);
+    assert.equal((await configure(group,{action:'retry-send',id:uncertain.id})).status,409);
+    assert.equal((await configure(direct,{action:'retry-send',id:after.id})).status,409);
+    assert.equal((await configure(group,{action:'retry-send',id:after.id})).status,202);
+    assert.equal((await configure(group,{action:'retry-send',id:after.id})).status,409);
+    const same = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
+    assert.equal(same.id,after.id);
+    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:same.id,token:same.token,status:'recorded'})).status,200);
+    await jobStatus(group,19,'sent');
+    await push(group,71,'@Ai+m fixture retry AI');
+    const aiFailed = await jobStatus(group,71,'failed');
+    assert.equal(aiFailed.aiDetails.requestBytes,32000);
+    assert.equal(aiFailed.canRetry,true);
+    assert.equal((await configure(group,{action:'retry-ai',id:aiFailed.id})).status,202);
+    const aiRecovered = await jobStatus(group,71,'reply_queued');
+    assert.equal(aiRecovered.id,aiFailed.id);
   } finally {
     await close();
     await new Promise(resolve=>vendor.close(resolve));

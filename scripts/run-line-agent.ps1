@@ -12,7 +12,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-$nodeProgram = (Get-Command -Name $Node -CommandType Application).Source
+$nodeProgram = (Get-Command -Name $Node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $env:LINE_MCP_DIR = (Resolve-Path -LiteralPath $McpDir).Path
 $env:LINE_MCP_NODE = $nodeProgram
 $env:LINE_MCP_PYTHON = (Resolve-Path -LiteralPath $Python).Path
@@ -44,6 +44,12 @@ if ($NewMessagesOnly) {
     [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() | Set-Content -LiteralPath $cutoffPath
   }
   $env:LINE_DESKTOP_RECEIVE_AFTER = (Get-Content -Raw -LiteralPath $cutoffPath).Trim()
+}
+
+& $nodeProgram (Join-Path $PSScriptRoot 'check-env.mjs')
+if ($LASTEXITCODE -ne 0) { throw 'Runtime environment validation failed' }
+if ($env:WORKSPACE_PORT -and (Get-NetTCPConnection -State Listen -LocalPort ([int]$env:WORKSPACE_PORT) -ErrorAction SilentlyContinue)) {
+  throw 'WORKSPACE_PORT is already in use.'
 }
 
 $specs = [ordered]@{

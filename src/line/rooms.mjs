@@ -102,7 +102,8 @@ export function createRoomRegistry(file) {
         save();
       }
       return {
-        watchers: [...rooms.values()].filter(room => room.enabled && room.account === inventory?.account),
+        inventoryRequired: !inventory?.account || !!inventory.error,
+        watchers: [...rooms.values()].filter(room => room.enabled && !inventory?.error && room.account === inventory?.account),
         lookups: [...lookups.values()].filter(item => item.status === 'pending').map(item => item.name),
       };
     },

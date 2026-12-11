@@ -129,7 +129,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
     assert.equal(previous.status,200);
     assert.equal(previous.data.accepted,0);
     await t.test('ทุกหน้าหลักใช้เมนูเดียวกันและหน้า Log เปิดด้วยพารามิเตอร์ห้องได้',async()=>{
-      const routes=['/','/chats','/workspace','/secretary','/agent','/agent/settings'];
+      const routes=['/','/chats','/workspace','/secretary','/agent','/agent/settings','/status'];
       for (const path of [...routes.filter(path=>path!=='/workspace'),'/simulator']) {
         const response=await fetch(base+path+'?'+query(group));
         assert.equal(response.status,200,path);
@@ -423,7 +423,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       const api=front+'/api/workspace';
       const toJson=async url=>(await fetch(url)).json();
       assert.deepEqual(await toJson(api),{boards:[]});
-      for(const path of ['/events','/rooms','/chats','/agent','/agent/settings','/secretary','/api/agent','/api/secretary','/navigation.js']) {
+      for(const path of ['/events','/rooms','/chats','/agent','/agent/settings','/secretary','/api/agent','/api/secretary','/navigation.js','/status','/api/status']) {
         assert.equal((await fetch(front+path)).status,404,path);
       }
       for(const path of ['/webhook','/api/secretary','/api/workspace']) {

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>สถานะระบบ | LINE WEBHOOK</title>
+<style>
+  @font-face{font-family:Pixelify;src:url('/fonts/PixelifySans.ttf') format('truetype');font-display:swap}
+  :root{color-scheme:dark;--bg:#0b0c0b;--panel:#141714;--line:#303830;--ink:#e5eae3;--muted:#a9b5a7;--accent:#b7f570}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}
+  main{max-width:1200px;margin:auto;padding:28px clamp(14px,4vw,48px)}
+  header,article{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px}
+  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;border-left:4px solid var(--accent)}
+  h1{margin:0;font:700 clamp(1.4rem,4vw,2rem) Pixelify,system-ui;color:var(--accent)}
+  h2{margin:0 0 10px;font-size:1.1rem} p{margin:6px 0;color:var(--muted)} a,strong{color:var(--accent)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px;margin:16px 0}
+</style>
+<main>
+  <header><h1>สถานะระบบ</h1><!-- page-nav:start --><!-- page-nav:end --></header>
+  <div class="grid" aria-label="สถานะส่วนประกอบ">
+    <article><h2>LINE Watch</h2><strong id="watch">กำลังตรวจ</strong><p id="poll"></p></article>
+    <article><h2>OpenBot</h2><strong id="ai">กำลังตรวจ</strong><p id="ai-last"></p></article>
+    <article><h2>ตัวส่ง LINE</h2><strong id="sender">กำลังตรวจ</strong><p id="sent-last"></p></article>
+    <article><h2>คิวคำตอบ</h2><strong id="queue">กำลังตรวจ</strong><p><a href="/agent">เปิดคิวเพื่อจัดการ</a></p></article>
+  </div>
+  <p id="feedback" role="status" aria-live="polite"></p>
+</main>
+<script>
+  const set = (id,value) => { document.getElementById(id).textContent = value; };
+  const format = value => value ? new Date(value).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'}) : 'ยังไม่มีข้อมูล';
+  const aiStates = { completed:'สำเร็จ','request-too-large':'คำขอใหญ่เกินไป','needs-person':'รอผู้ใช้ใน OpenBot',
+    'timed-out':'หมดเวลารอ','failed-or-refused':'ล้มเหลวหรือถูกปฏิเสธ','unreachable-or-agent-missing':'ติดต่อไม่ได้หรือไม่พบ Agent',
+    'invalid-command':'คำสั่งไม่ถูกต้อง','cli-unavailable':'เปิด CLI ไม่สำเร็จ','no-answer':'ไม่มีคำตอบ' };
+  async function refresh() {
+    try {
+      const res = await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+      if (!res.ok) throw Error();
+      const {watch,agent,sender,queue} = await res.json();
+      set('watch', !watch.online ? 'ยังไม่พบ Watch ออนไลน์' : watch.verified ? 'ยืนยันบัญชีแล้ว' : 'รอยืนยันบัญชี');
+      set('poll','อ่านห้องล่าสุด '+format(watch.lastPollAt)+' · เฝ้าดู '+watch.roomCount+' ห้อง'+
+        (watch.pollErrors ? ' · อ่านไม่สำเร็จ '+watch.pollErrors+' ห้อง' : ''));
+      const access = {ready:'เข้าถึง Agent ที่ผูกไว้ได้','binding-missing':'ไม่พบ Agent ที่ผูกไว้',
+        unreachable:'ติดต่อ OpenBot ไม่ได้','not-configured':'ยังไม่ได้ตั้งค่า','http-configured':'ตั้งค่า HTTP แล้ว'};
+      set('ai',access[agent.openbot?.state] ?? (agent.openbotConfigured ? 'ตั้งค่าแล้ว' : 'ยังไม่ได้ตั้งค่า'));
+      if (agent.lastOpenBot) set('ai-last','งานล่าสุด '+(aiStates[agent.lastOpenBot.state] ?? agent.lastOpenBot.state)+' · '+format(agent.lastOpenBot.updatedAt));
+      else set('ai-last','ยังไม่มีผลจาก CLI ที่บันทึกไว้');
+      set('sender',!sender.enabled ? 'ปิดส่งจริง' : sender.online ? 'ออนไลน์' : 'ยังไม่พบตัวส่งออนไลน์');
+      set('sent-last','ยืนยันส่งล่าสุด '+format(sender.lastSentAt));
+      set('queue','รอ AI '+(queue.queued??0)+' · รอส่ง '+(queue.reply_queued??0)+' · ต้องตรวจ '+(queue.send_unknown??0)+
+        ' · ล้มเหลว '+((queue.failed??0)+(queue.send_failed??0)));
+      set('feedback',agent.error ? 'ตัวประมวลผลคิวมีข้อผิดพลาด' : '');
+    } catch {
+      set('feedback','อ่านสถานะระบบไม่สำเร็จ');
+    } finally {
+      setTimeout(refresh,10000);
+    }
+  }
+  refresh();
+</script>

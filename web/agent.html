@@ -84,11 +84,19 @@
     ui.jobs.replaceChildren(...data.jobs.map(job => {
       const row = element('tr');
       const pendingSend = { 'waiting-draft':'รอช่องพิมพ์ว่าง', 'waiting-line':'รอ LINE พร้อม' }[job.error];
+      const evidence = job.aiDetails;
       const answer = [job.answer,job.citations.length && 'เอกสาร '+job.citations.join(', '),
-        job.tools.length && 'เครื่องมือ '+job.tools.join(', '),!pendingSend && job.error].filter(Boolean).join('\n');
+        job.tools.length && 'เครื่องมือ '+job.tools.join(', '),!pendingSend && job.error,
+        evidence?.state && 'OpenBot · '+evidence.state,
+        evidence?.requestBytes && 'ขนาดคำขอ '+evidence.requestBytes.toLocaleString('th-TH')+' ไบต์',
+        evidence?.deliveryId && 'รหัสงาน OpenBot '+evidence.deliveryId,job.sendCode].filter(Boolean).join('\n');
       const actions = element('td'); actions.className = 'actions';
       if (job.status === 'draft' && credentialReady && job.provider !== 'demo')
         action(actions,'อนุมัติส่ง','approve',{id:job.id},'ส่งร่างนี้ไปยังห้องที่เลือกใช่ไหม?');
+      if (job.status === 'failed' && job.canRetry)
+        action(actions,'ลอง AI ใหม่','retry-ai',{id:job.id},'ลองคำถามเดิมด้วยรหัสงานเดิมใช่ไหม?');
+      if (job.status === 'send_failed' && job.canRetry && credentialReady)
+        action(actions,'ส่งคำตอบเดิมอีกครั้ง','retry-send',{id:job.id},'นำคำตอบเดิมกลับเข้าคิวของห้องนี้ใช่ไหม?');
       if (job.status === 'send_unknown') {
         action(actions,'ตรวจแล้วพบข้อความ','resolve-send',{id:job.id,recorded:true},'ยืนยันว่าเห็นข้อความใน LINE แล้ว');
         action(actions,'ตรวจแล้วไม่พบข้อความ','resolve-send',{id:job.id,recorded:false},'ยืนยันผลตรวจโดยไม่ส่งซ้ำ');

@@ -11,6 +11,8 @@ const outputSummary = job => ({
   id: job.id, account: job.account, chat: job.chat, eventId: job.eventId, roomName: job.roomName,
   provider: job.provider, status: job.status, attempts: job.attempts, answer: job.answer,
   citations: JSON.parse(job.citations), tools: JSON.parse(job.tools), error: job.error,
+  aiDetails: job.aiDetails ? JSON.parse(job.aiDetails) : null, sendCode: job.sendCode,
+  canRetry: job.retryable === 1 && ['failed','send_failed'].includes(job.status),
   createdAt: job.createdAt, updatedAt: job.updatedAt,
 });
 
@@ -46,10 +48,16 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
   if(!db.prepare('PRAGMA table_info(agent_policies)').all().some(column=>column.name==='callName')) {
     db.exec(`ALTER TABLE agent_policies ADD COLUMN callName TEXT NOT NULL DEFAULT '${defaultCallName}'`);
   }
+  const columns = new Set(db.prepare('PRAGMA table_info(agent_jobs)').all().map(column=>column.name));
+  const diagnosticColumns = { aiDetails:'TEXT', sendCode:'TEXT', retryable:'INTEGER NOT NULL DEFAULT 0' };
+  for (const [name,type] of Object.entries(diagnosticColumns)) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE agent_jobs ADD COLUMN ${name} ${type}`);
+  }
   const query = sql => db.prepare(sql);
   const byId = query('SELECT * FROM agent_jobs WHERE id=?');
   const getPolicy = query('SELECT mode,provider,trigger,version,enabledAt,callName FROM agent_policies WHERE room=?');
-  const jobForEvent = query('SELECT status,provider,answer,error FROM agent_jobs WHERE room=? AND eventId=?');
+  const jobForEvent = query(`SELECT id,status,provider,answer,error,sendCode,
+    retryable=1 AND status IN ('failed','send_failed') AS canRetry FROM agent_jobs WHERE room=? AND eventId=?`);
   const defaultPolicy = { mode: 'off', provider: 'demo', trigger: 'command', version: '', enabledAt: 0, callName:defaultCallName };
   const policyFor = room => getPolicy.get(room) ?? defaultPolicy;
   const enqueue = query(`INSERT OR IGNORE INTO agent_jobs
@@ -140,6 +148,14 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
     status() {
       return Object.fromEntries(query('SELECT status,count(*) AS count FROM agent_jobs GROUP BY status').all().map(row => [row.status,row.count]));
     },
+    lastSentAt() {
+      return query("SELECT max(updatedAt) AS latest FROM agent_jobs WHERE status='sent'").get().latest;
+    },
+    lastOpenBot() {
+      const row = query(`SELECT aiDetails,updatedAt FROM agent_jobs WHERE provider='openbot' AND aiDetails IS NOT NULL
+        ORDER BY updatedAt DESC,seq DESC LIMIT 1`).get();
+      return row ? {state:JSON.parse(row.aiDetails).state,updatedAt:row.updatedAt} : null;
+    },
     claimAi() {
       return inTransaction(() => {
         recover();
@@ -198,20 +214,34 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         const policy = policyFor(job.room);
         if (active?.status !== 'processing' || active.claimToken !== job.claimToken || policy.version !== job.version) return false;
         const target = policy.mode === 'auto' && canSend(job.account,job.chat) && !job.forceDraft && job.provider !== 'demo' ? 'reply_queued' : 'draft';
-        query(`UPDATE agent_jobs SET status=?,answer=?,citations=?,tools=?,error=NULL,claimToken=NULL,leaseUntil=NULL,
+        query(`UPDATE agent_jobs SET status=?,answer=?,citations=?,tools=?,error=NULL,aiDetails=?,retryable=0,claimToken=NULL,leaseUntil=NULL,
           updatedAt=?,readyAt=? WHERE id=?`)
-          .run(target,result.answer,JSON.stringify(result.citations),JSON.stringify(result.tools),now(),now(),job.id);
+          .run(target,result.answer,JSON.stringify(result.citations),JSON.stringify(result.tools),
+            result.details ? JSON.stringify(result.details) : null,now(),now(),job.id);
         if (result.session) query(`INSERT INTO agent_sessions VALUES (?,?,?)
           ON CONFLICT(room,provider) DO UPDATE SET session=excluded.session`).run(job.room,job.provider,result.session);
         return true;
       });
     },
-    failAi(job,code,retry) {
+    failAi(job,code,retry,details) {
       const time = now();
       const canRetry = retry && job.attempts < 3;
-      query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,claimToken=NULL,leaseUntil=NULL
+      query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,aiDetails=?,retryable=?,claimToken=NULL,leaseUntil=NULL
         WHERE id=? AND claimToken=? AND status='processing'`)
-        .run(canRetry ? 'queued' : 'failed',code,time,time+(canRetry ? 2000*job.attempts : 0),job.id,job.claimToken);
+        .run(canRetry ? 'queued' : 'failed',code,time,time+(canRetry ? 2000*job.attempts : 0),
+          details ? JSON.stringify(details) : null,Number(details?.retrySafe === true),job.id,job.claimToken);
+    },
+    retry(id,account,chat,phase) {
+      const key = scope(account,chat);
+      const policy = policyFor(key);
+      if (policy.mode === 'off' || (phase === 'send' && !canSend(account,chat))) return false;
+      const from = phase === 'ai' ? 'failed' : 'send_failed';
+      const to = phase === 'ai' ? 'queued' : 'reply_queued';
+      const time = now();
+      return query(`UPDATE agent_jobs SET status=?,error=NULL,retryable=0,updatedAt=?,readyAt=?
+        WHERE id=? AND room=? AND version=? AND status=? AND retryable=1 AND provider<>'demo'
+          AND ((?='ai' AND answer IS NULL) OR (?='send' AND answer IS NOT NULL))`)
+        .run(to,time,time,id,key,policy.version,from,phase,phase).changes === 1;
     },
     approve(id,account,chat) {
       if (!canSend(account,chat)) return false;
@@ -247,14 +277,17 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         return { id,account,chat,roomName,kind,answer,token };
       });
     },
-    finishSend({id,token,status}) {
+    finishSend({id,token,status,code,provenUnsent}) {
       const outcomes = { recorded: ['sent',null], refused: ['send_failed','sender-refused'], unknown: ['send_unknown','sender-uncertain'],
         'waiting-draft': ['reply_queued','waiting-draft'], 'waiting-line': ['reply_queued','waiting-line'] };
       if (!Object.hasOwn(outcomes,status) || typeof id !== 'string' || typeof token !== 'string') return false;
       const outcome = outcomes[status];
       const time = now();
-      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,claimToken=NULL,leaseUntil=NULL
-        WHERE id=? AND claimToken=? AND status='sending'`).run(...outcome,time,time+(outcome[0]==='reply_queued' ? 30_000 : 0),id,token).changes === 1;
+      const sendCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/u.test(code) ? code : null;
+      const retryable = status==='refused' && provenUnsent===true && sendCode!==null;
+      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,sendCode=?,retryable=?,claimToken=NULL,leaseUntil=NULL
+        WHERE id=? AND claimToken=? AND status='sending'`).run(...outcome,time,time+(outcome[0]==='reply_queued' ? 30_000 : 0),
+          status==='recorded' ? null : sendCode,Number(retryable),id,token).changes === 1;
     },
     resolveSend(id,account,chat,recorded) {
       if (typeof recorded !== 'boolean') return false;

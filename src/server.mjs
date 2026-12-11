@@ -13,6 +13,7 @@ import { SecretaryError } from './agent/secretary.mjs';
 import { createProviders, startAgentWorker } from './agent/agent-providers.mjs';
 import { createGoogleDrive, DriveError } from './integrations/google-drive.mjs';
 import { createWorkspaceServer } from './web/workspace-server.mjs';
+import { readRuntimeEnv } from './runtime-env.mjs';
 
 const webDirectory = new URL('../web/', import.meta.url);
 const readWebFile = file => readFileSync(new URL(file, webDirectory), 'utf8');
@@ -144,7 +145,7 @@ export function createWebhookServer({
     : '<p id="log-connection" class="log-connection" role="status">กำลังตรวจการรับข้อมูลจาก LINE…</p>';
   const navigation = [
     ['/','Webhook Log'], ['/chats','ตรวจแชตและกลุ่ม'], ['/workspace','Workspace'],
-    ['/secretary','เลขา'], ['/agent','คิว Agent'], ['/agent/settings','ตั้งค่า Agent'],
+    ['/secretary','เลขา'], ['/agent','คิว Agent'], ['/agent/settings','ตั้งค่า Agent'], ['/status','สถานะระบบ'],
   ];
   const withNavigation = (page,current) => page.replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/,() =>
     '<link rel="stylesheet" href="/navigation.css"><nav class="shared-nav" aria-label="เมนูระบบ">'+
@@ -187,6 +188,7 @@ export function createWebhookServer({
   const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat),{ secretary }) : null;
   const readPage = (file,path) => withNavigation(readWebFile(file),path);
   const agentPage = agent ? readPage('./agent.html','/agent') : null;
+  const statusPage = agent ? readPage('./status.html','/status') : null;
   const secretaryPage = secretary ? readPage('./secretary.html','/secretary') : null;
   const secretaryScript = secretary ? readWebFile('secretary-ui.js') : null;
   const pageAssets = secretary ? new Map([
@@ -405,10 +407,36 @@ export function createWebhookServer({
           'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY' });
         return response.end(agentPage);
       }
+      if (agent && method === 'GET' && path === '/status') {
+        response.writeHead(200, { 'content-type':'text/html; charset=utf-8', 'cache-control':'no-store',
+          'x-content-type-options':'nosniff', 'x-frame-options':'DENY' });
+        return response.end(statusPage);
+      }
+      if (agent && method === 'GET' && path === '/api/status') {
+        const { inventory, heartbeat, rooms } = roomRegistry.snapshot();
+        const watched = rooms.filter(room=>room.enabled && room.account===inventory?.account);
+        const now = Date.now();
+        return json(response,200,{
+          watch: { online:!!heartbeat && now-Date.parse(heartbeat)<150_000,
+            verified:!!inventory?.account&&!inventory?.error, checkedAt:inventory?.checkedAt ?? null,
+            lastPollAt:watched.map(room=>room.lastPollAt).filter(Boolean).sort().at(-1) ?? null,
+            pollErrors:watched.filter(room=>room.pollError).length, roomCount:watched.length },
+          agent: { ...agentWorker.health(), openbotConfigured:providers.available.openbot,
+            openbot:await providers.openbotHealth?.(), lastOpenBot:agent.lastOpenBot() },
+          sender: { enabled:agent.allowSend, online:!!senderHeartbeat && now-senderHeartbeat<15_000,
+            heartbeat:senderHeartbeat, lastSentAt:agent.lastSentAt() },
+          queue:agent.status(),
+        });
+      }
       if (agent && path === '/api/agent/outbox' && method === 'POST') {
         const data = await readJson(request,desktopSecret,'x-desktop-signature');
         if (data?.action === 'claim') {
           if (agent.allowSend) senderHeartbeat = Date.now();
+          const { inventory } = roomRegistry.snapshot();
+          if (!inventory?.account || inventory.error || Date.now()-Date.parse(inventory.checkedAt)>360_000 ||
+              (agentSendScope && agentSendScope.account!==inventory.account)) {
+            return json(response,200,{job:null,waiting:'line-inventory'});
+          }
           return json(response,200,{ job: agent.claimSend(isWatched) });
         }
         if (data?.action === 'receipt' && agent.finishSend(data)) return json(response,200,{ ok: true });
@@ -466,6 +494,16 @@ export function createWebhookServer({
           case 'approve':
             if (typeof data.id === 'string' && agent.approve(data.id,account,chat)) return json(response,200,{ ok: true });
             break;
+          case 'retry-ai':
+          case 'retry-send': {
+            const phase = data.action==='retry-ai' ? 'ai' : 'send';
+            const policy = agent.getPolicy(account,chat);
+            if (typeof data.id === 'string' && providers.available[policy.provider] && agent.retry(data.id,account,chat,phase)) {
+              if (phase==='ai') agentWorker.wake();
+              return json(response,202,{ok:true});
+            }
+            break;
+          }
           case 'resolve-send':
             if (typeof data.id === 'string' && agent.resolveSend(data.id,account,chat,data.recorded)) return json(response,200,{ ok: true });
             break;
@@ -667,12 +705,9 @@ export function createWebhookServer({
 }
 
 export function runServer() {
-  const mode = process.env.MODE ?? 'mock';
-  const port = Number(process.env.PORT ?? (mode === 'line-profile' ? 3035 : 3000));
+  const { mode,port,workspacePort,allowSend,sendScope:agentSendScope,warnings } = readRuntimeEnv();
+  for (const warning of warnings) console.warn(warning);
   const host = mode === 'mock' ? '127.0.0.1' : process.env.HOST ?? '127.0.0.1';
-  const allowSend=process.env.LINE_AGENT_ALLOW_SEND==='1';
-  const agentSendScope=process.env.LINE_AGENT_SEND_ROOM?JSON.parse(process.env.LINE_AGENT_SEND_ROOM):null;
-  if(allowSend&&!agentSendScope) throw Error('LINE_AGENT_SEND_ROOM is required when enabling the desktop sender');
   const server = createWebhookServer({
     mode,
     secret: process.env.LINE_CHANNEL_SECRET,
@@ -693,11 +728,7 @@ export function runServer() {
       }));
     } : undefined,
   });
-  if(process.env.WORKSPACE_PORT) {
-    const workspacePort=Number(process.env.WORKSPACE_PORT);
-    if(!server.publicWorkspace||!Number.isInteger(workspacePort)||workspacePort<1||workspacePort>65535||workspacePort===port) {
-      throw Error('WORKSPACE_PORT needs a separate valid port in desktop mode');
-    }
+  if(workspacePort!==null) {
     server.publicWorkspace.listen(workspacePort,'127.0.0.1',()=>console.log('CEO FLOW at http://127.0.0.1:%d',workspacePort));
   }
   server.listen(port, host, () => {

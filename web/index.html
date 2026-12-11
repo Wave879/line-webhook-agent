@@ -749,6 +749,31 @@
           link.href = entry.agentPath;
           link.textContent = 'Agent · ' + entry.agentStatus;
           message.append(link);
+          if (entry.agentCode) {
+            const details = document.createElement('small');
+            details.textContent = ' · ' + entry.agentCode;
+            message.append(details);
+          }
+          if (entry.agentRetry) {
+            const {id,action,account,chat} = entry.agentRetry;
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.textContent = action==='retry-ai' ? 'ลอง AI ใหม่' : 'ส่งคำตอบเดิมอีกครั้ง';
+            retry.addEventListener('click',async()=>{
+              retry.disabled = true;
+              try {
+                const response = await fetch('/api/agent',{method:'POST',headers:{'content-type':'application/json'},
+                  body:JSON.stringify({id,action,account,chat})});
+                if (!response.ok) throw Error();
+                retry.textContent = 'นำเข้าคิวแล้ว';
+                await refreshInbox();
+              } catch {
+                retry.textContent = 'ทำรายการไม่สำเร็จ ลองอีกครั้ง';
+                retry.disabled = false;
+              }
+            });
+            message.append(retry);
+          }
           if (entry.agentAnswer) {
             const answer = document.createElement('p');
             answer.textContent = entry.agentAnswer;
@@ -862,7 +887,9 @@
             time: Number.isFinite(event.time) ? new Date(event.time) : null,
             sender, senderRef, senderAlias, senderNameSource: event.sender.nameSource, summary,
             type: event.type, typeLabel, imagePath, sticker: content.sticker,
-            agentStatus, agentAnswer: event.agent?.answer,
+            agentStatus, agentAnswer: event.agent?.answer, agentCode: event.agent?.sendCode || (!pendingSend && event.agent?.error),
+            agentRetry:event.agent?.canRetry ? {id:event.agent.id,account:event.accountId,chat:event.chat.id,
+              action:event.agent.status==='failed'?'retry-ai':'retry-send'} : null,
             agentPath: agentStatus && ('/agent?' + new URLSearchParams({ account:event.accountId,chat:event.chat.id })),
             accountId: event.accountId,
             canEditSender: event.origin === 'line-desktop-mcp' && event.accountId && senderRef && !event.sender.own &&

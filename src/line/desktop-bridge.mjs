@@ -335,8 +335,8 @@ async function manageRooms(initialRoom) {
   do {
     try {
       await withMcp(async ({ call }) => {
-        let plan;
-        if (Date.now() - checkedAt >= 300000) {
+        let plan = await post('/rooms/bridge', { type: 'heartbeat' });
+        if (plan.inventoryRequired || Date.now() - checkedAt >= 300000) {
           const inventory = await call('list_line_recent_chats', { days: 30, limit: 50 });
           if (!inventory.ok || !inventory.ownSenderRef || !Array.isArray(inventory.chats)) {
             throw new Error('LINE chat inventory unavailable');
@@ -348,8 +348,6 @@ async function manageRooms(initialRoom) {
           });
           checkedAt = Date.now();
           console.log('Room inventory:', inventory.chats.length, '| more:', !!inventory.hasMore);
-        } else {
-          plan = await post('/rooms/bridge', { type: 'heartbeat' });
         }
         if (initialRoom) {
           await post('/rooms', { action: 'find', name: initialRoom });
@@ -445,14 +443,18 @@ async function approvedAttachments(files, directory) {
   return [...approved];
 }
 
-export async function deliverAgentJob(job, call, attachmentDirectory = process.env.LINE_AGENT_ATTACHMENT_DIR) {
+export async function deliverAgentJob(job, call, attachmentDirectory = process.env.LINE_AGENT_ATTACHMENT_DIR, diagnostic = {}) {
   if (!/^[0-9a-f-]{36}$/.test(job?.id) || !/^sender:[a-f0-9]{24}$/.test(job.account) ||
       !/^chat:[a-f0-9]{24}$/.test(job.chat) || !['direct','group'].includes(job.kind) ||
       typeof job.roomName !== 'string' || !job.roomName.trim() || typeof job.answer !== 'string' ||
       !job.answer.trim() || job.answer.length > 3500) return 'refused';
   const { text, files: requestedFiles } = parseAgentDelivery(job.answer);
   const files = await approvedAttachments(requestedFiles, attachmentDirectory).catch(() => null);
-  if (!files || (!text && !files.length)) return 'refused';
+  if (!files || (!text && !files.length)) {
+    diagnostic.code = !files ? 'LINE_ATTACHMENT_NOT_ALLOWED' : 'LINE_REPLY_EMPTY';
+    diagnostic.provenUnsent = !files;
+    return 'refused';
+  }
   let recorded = false;
   try {
     if (text) {
@@ -474,8 +476,10 @@ export async function deliverAgentJob(job, call, attachmentDirectory = process.e
     }
     return 'recorded';
   } catch (error) {
+    diagnostic.code = error.code;
     if (recorded) return 'unknown';
     if (error.sendStatus === 'NOT_SENT') {
+      diagnostic.provenUnsent = true;
       if (error.code === 'LINE_DRAFT_CONFLICT') return 'waiting-draft';
       if (['LINE_FOCUS_UNAVAILABLE','LINE_CATEGORY_UNAVAILABLE','LINE_SEARCH_NOT_UNIQUE',
         'LINE_CHAT_UNVERIFIED','LINE_COMPOSER_UNVERIFIED','MAIN_DATABASE_AMBIGUOUS'].includes(error.code)) return 'waiting-line';
@@ -493,9 +497,10 @@ async function manageAgentSender() {
       const { job } = await post('/api/agent/outbox',{ action: 'claim' });
       if (job) {
         let status = 'unknown';
-        try { status = await withMcp(({ call }) => deliverAgentJob(job,call)); }
+        const diagnostic = {};
+        try { status = await withMcp(({ call }) => deliverAgentJob(job,call,undefined,diagnostic)); }
         catch { /* Without a receipt, never assume the send can be repeated. */ }
-        await post('/api/agent/outbox',{ action:'receipt',id:job.id,token:job.token,status });
+        await post('/api/agent/outbox',{ action:'receipt',id:job.id,token:job.token,status,...diagnostic });
         console.log('Agent send outcome:',status);
       }
     } catch {
