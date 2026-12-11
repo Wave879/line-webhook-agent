@@ -853,7 +853,8 @@
             event.accountId && event.chat.id && event.id
             ? '/media?' + new URLSearchParams({ id: event.id, chat: event.chat.id, account: event.accountId })
             : null;
-          const agentStatus = { queued:'รอ AI',processing:'กำลังทำ',draft:'ได้ร่าง',reply_queued:'รอส่ง',sending:'กำลังส่ง',
+          const pendingSend = { 'waiting-draft':'รอช่องพิมพ์ว่าง', 'waiting-line':'รอ LINE พร้อม' }[event.agent?.error];
+          const agentStatus = { queued:'รอ AI',processing:'กำลังทำ',draft:'ได้ร่าง',reply_queued:pendingSend || 'รอส่ง',sending:'กำลังส่ง',
             sent:'พบบันทึกใน LINE',failed:'AI ล้มเหลว',send_failed:'ส่งไม่สำเร็จ',
             send_unknown:'ต้องตรวจผล',cancelled:'ยกเลิก' }[event.agent?.status];
           return {

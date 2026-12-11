@@ -3,14 +3,14 @@ import { createServer } from 'node:http';
 
 export function createWorkspaceServer(listBoards,readBoard) {
   const asset=(file,type)=>[type,readFileSync(new URL(file,import.meta.url))];
-  const page=asset('./workspace.html','text/html');
+  const page=asset('../../web/workspace.html','text/html');
   const assets=new Map([['/',page],['/workspace',page],
-    ['/workspace.css',asset('./workspace.css','text/css')],
-    ['/workspace.js',asset('./workspace.js','text/javascript')],
+    ['/workspace.css',asset('../../web/workspace.css','text/css')],
+    ['/workspace.js',asset('../../web/workspace.js','text/javascript')],
   ]);
   for(const alphabet of ['latin','thai']) for(const weight of [400,600,800]) {
     const path=`/fonts/Kanit-${alphabet}-${weight}.woff2`;
-    assets.set(path,asset('.'+path,'font/woff2'));
+    assets.set(path,asset('../..'+path,'font/woff2'));
   }
   return createServer((request,response)=>{
     const send=(status,type,body)=>{

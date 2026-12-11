@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { createWebhookServer } from './server.mjs';
-import { deliverAgentJob } from './desktop-bridge.mjs';
+import { createWebhookServer } from '../server.mjs';
+import { deliverAgentJob } from '../desktop-bridge.mjs';
 
 const secret='secretary-test-fixture';
 const roomAccount='sender:'+'1'.repeat(24), human='sender:'+'2'.repeat(24);

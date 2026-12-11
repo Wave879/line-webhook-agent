@@ -2,7 +2,7 @@
 
 ## ลำดับอ่าน
 
-1. อ่าน `README.md`, `DEPLOY.md` และ `AGENT.md` ก่อนเปลี่ยนระบบหรือเริ่มบริการ
+1. อ่าน `README.md`, `docs/DEPLOY.md` และ `docs/AGENT.md` ก่อนเปลี่ยนระบบหรือเริ่มบริการ
 2. ใช้ `npm test` บน Node.js 24 เพื่อยืนยันการรับเหตุการณ์ คิว ความจำ RAG เครื่องมือ และคิวส่งจำลอง
 3. ยืนยัน OS, บัญชี Windows ที่รัน LINE Desktop และ OpenBot, ตำแหน่งข้อมูล และพอร์ตที่ใช้ ตรวจจากเครื่องจริงโดยรายงานเฉพาะค่าที่ไม่ใช่ความลับ
 
@@ -10,17 +10,13 @@
 
 | ไฟล์ | หน้าที่ |
 | --- | --- |
-| `server.mjs` | รับ HTTP ตรวจ HMAC จัดการหน้าเว็บและ API ของ Agent |
-| `desktop-bridge.mjs` | เรียก MCP ผ่าน stdio จัด Watch, อ่านย้อนหลัง และดำเนินงานส่งที่ได้รับอนุญาต |
-| `events.mjs`, `rooms.mjs`, `senders.mjs` | แปลงเหตุการณ์ จัดทะเบียนห้อง และแก้ชื่อผู้ส่งใน Log |
-| `inbox.mjs`, `agent-store.mjs` | SQLite, คิวงานถาวร, กันซ้ำ, ขอบเขตความจำและเอกสาร |
-| `agent-providers.mjs` | OpenBot CLI, HTTP adapter, n8n, Dify, OpenAI, Ollama และโหมดทดสอบ |
-| `index.html`, `agent.html` | หน้า Log, Chats และ Agent |
-| `agent-settings.html`, `agent-settings.js`, `google-drive.mjs` | ตั้งค่ารายห้อง บริบท และนำเข้าไฟล์ Drive ผ่าน OAuth ฝั่งเซิร์ฟเวอร์ |
-| `workspace-server.mjs`, `workspace.html`, `workspace.css`, `workspace.js` | หน้าเช็กงาน CEO FLOW บน listener อ่านอย่างเดียว รับเฉพาะข้อมูลที่ผู้ดูแลเลือกเผยแพร่ |
-| `secretary.mjs`, `secretary.html`, `secretary-ui.js` | inbox งาน นัดหมาย ความจำ และสิทธิ์ของเลขารายห้อง |
-| `run-line-agent.ps1`, `agent.test.mjs` | ตัวเฝ้าบริการบน Windows และชุดทดสอบด้วยข้อมูลจำลอง |
-| `SECRETARY.md`, `secretary.test.mjs` | สัญญาตัวเชื่อมและเกณฑ์ทดสอบฟีเจอร์เลขาทั้ง 18 ข้อ |
+| `src/server.mjs` | รับ HTTP ตรวจ HMAC จัดการหน้าเว็บและ API ของ Agent |
+| `src/line/` | ตัวเชื่อม MCP, Watch, การส่งที่ได้รับอนุญาต และทะเบียนห้องกับผู้ส่ง |
+| `src/storage/` และ `src/agent/` | SQLite, คิวงาน คลังความรู้ บริบท และตัวประมวลผล AI |
+| `src/integrations/` | การนำเข้าไฟล์ Google Drive ผ่าน OAuth ฝั่งเซิร์ฟเวอร์ |
+| `web/` และ `src/web/` | หน้า Log, การตั้งค่า Agent, หน้าเลขา และ listener อ่านอย่างเดียวของ CEO FLOW |
+| `scripts/` | ตัวเฝ้าบริการบน Windows สคริปต์เตรียม MCP และตัวอย่างหน้าเลขา |
+| `tests/` และ `docs/` | ชุดทดสอบ สัญญาตัวเชื่อม และคู่มือติดตั้ง |
 
 ## ขอบเขตการเปลี่ยนแปลง
 

@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "preview:secretary": "node secretary-preview.mjs",
-    "test": "node --test agent.test.mjs secretary.test.mjs"
+    "preview:secretary": "node scripts/secretary-preview.mjs",
+    "test": "node --test tests/*.test.mjs"
   }
 }

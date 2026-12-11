@@ -49,7 +49,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
   const query = sql => db.prepare(sql);
   const byId = query('SELECT * FROM agent_jobs WHERE id=?');
   const getPolicy = query('SELECT mode,provider,trigger,version,enabledAt,callName FROM agent_policies WHERE room=?');
-  const jobForEvent = query('SELECT status,provider,answer FROM agent_jobs WHERE room=? AND eventId=?');
+  const jobForEvent = query('SELECT status,provider,answer,error FROM agent_jobs WHERE room=? AND eventId=?');
   const defaultPolicy = { mode: 'off', provider: 'demo', trigger: 'command', version: '', enabledAt: 0, callName:defaultCallName };
   const policyFor = room => getPolicy.get(room) ?? defaultPolicy;
   const enqueue = query(`INSERT OR IGNORE INTO agent_jobs
@@ -227,10 +227,10 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
       return inTransaction(() => {
         recover();
         const next = query(`SELECT j.* FROM agent_jobs j JOIN agent_policies p ON p.room=j.room
-          WHERE j.status='reply_queued' AND p.version=j.version AND p.mode<>'off' AND j.provider<>'demo'
+          WHERE j.status='reply_queued' AND j.readyAt<=? AND p.version=j.version AND p.mode<>'off' AND j.provider<>'demo'
           AND NOT EXISTS(SELECT 1 FROM agent_jobs earlier WHERE earlier.room=j.room
             AND (earlier.eventTime,earlier.seq)<(j.eventTime,j.seq) AND earlier.status IN ('reply_queued','sending','send_unknown'))
-          ORDER BY j.eventTime,j.seq LIMIT 1`).get();
+          ORDER BY j.eventTime,j.seq LIMIT 1`).get(now());
         if (!next) return null;
         if (!canSend(next.account,next.chat)) {
           query("UPDATE agent_jobs SET status='cancelled',error='send-room-not-authorized',updatedAt=? WHERE id=?").run(now(),next.id);
@@ -248,10 +248,13 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
       });
     },
     finishSend({id,token,status}) {
-      const outcomes = { recorded: ['sent',null], refused: ['send_failed','sender-refused'], unknown: ['send_unknown','sender-uncertain'] };
+      const outcomes = { recorded: ['sent',null], refused: ['send_failed','sender-refused'], unknown: ['send_unknown','sender-uncertain'],
+        'waiting-draft': ['reply_queued','waiting-draft'], 'waiting-line': ['reply_queued','waiting-line'] };
       if (!Object.hasOwn(outcomes,status) || typeof id !== 'string' || typeof token !== 'string') return false;
-      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,claimToken=NULL,leaseUntil=NULL
-        WHERE id=? AND claimToken=? AND status='sending'`).run(...outcomes[status],now(),id,token).changes === 1;
+      const outcome = outcomes[status];
+      const time = now();
+      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,claimToken=NULL,leaseUntil=NULL
+        WHERE id=? AND claimToken=? AND status='sending'`).run(...outcome,time,time+(outcome[0]==='reply_queued' ? 30_000 : 0),id,token).changes === 1;
     },
     resolveSend(id,account,chat,recorded) {
       if (typeof recorded !== 'boolean') return false;

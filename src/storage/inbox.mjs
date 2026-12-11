@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createAgentStore } from './agent-store.mjs';
-import { createSecretary } from './secretary.mjs';
+import { createAgentStore } from '../agent/agent-store.mjs';
+import { createSecretary } from '../agent/secretary.mjs';
 
 export function createInbox(file = ':memory:', agentOptions) {
   const db = new DatabaseSync(file);

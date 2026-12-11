@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { createWebhookServer } from './server.mjs';
-import { createProviders } from './agent-providers.mjs';
-import { deliverAgentJob, parseAgentDelivery } from './desktop-bridge.mjs';
+import { createWebhookServer } from '../server.mjs';
+import { createProviders } from '../src/agent/agent-providers.mjs';
+import { deliverAgentJob, parseAgentDelivery } from '../desktop-bridge.mjs';
 
 const secret = 'agent-test-fixture';
 const account = 'sender:' + 'a'.repeat(24);
@@ -32,7 +32,15 @@ test('native OpenBot CLI adapter binds the room and passes input on stdin',async
       assert.deepEqual(args,['run','fixture-agent','-','--id','fixture-job','--wait','--timeout','300s','--json']);
       const chunks=[];
       for await (const chunk of process.stdin) chunks.push(chunk);
-      assert.match(Buffer.concat(chunks).toString(), /fixture-statement/);
+      const packet=Buffer.concat(chunks);
+      assert.ok(packet.length<=24_000);
+      const body=JSON.parse(packet.toString().split('\\n').at(-1));
+      assert.equal(body.question,'fixture-statement');
+      assert.ok(body.previousTurns.length<=4);
+      if(body.previousTurns.length){
+        assert.match(body.previousTurns.at(-1).input,/^turn-11/);
+        assert.equal(body.references.length,1);
+      }
       process.stdout.write(JSON.stringify({ok:true,answer:'fixture-cli-answer'}));
     `);
     const binding = { account:group.account,chat:group.chat,agent:'fixture-agent' };
@@ -43,6 +51,11 @@ test('native OpenBot CLI adapter binds the room and passes input on stdin',async
       provider:'openbot',input:'fixture-statement' };
     const context = { documents:[],history:[],messageCount:0 };
     assert.equal((await providers.run(job,context)).answer,'fixture-cli-answer');
+    const longThai='ทดสอบข้อมูลยาว'.repeat(250);
+    const longContext={...context,
+      history:Array.from({length:12},(_,i)=>({input:'turn-'+i+' '+longThai, answer:longThai,status:'sent'})),
+      documents:[{id:'fixture-reference',title:'fixture reference',text:longThai.slice(0,900)}]};
+    assert.equal((await providers.run(job,longContext)).answer,'fixture-cli-answer');
     await assert.rejects(providers.run({...job,room:JSON.stringify([direct.account,direct.chat])},context),
       { code:'openbot-room-not-bound' });
     assert.throws(()=>createProviders({ OPENBOT_CLI_PATH:cli,OPENBOT_AGENT_BINDINGS:JSON.stringify([
@@ -245,7 +258,20 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     assert.equal(outbound.chat,group.chat);
     assert.equal(outbound.account,account);
     assert.equal((await signed('/api/agent/outbox',{action:'claim'})).data.job,null);
-    const status = await deliverAgentJob(outbound,async (tool,args)=>{
+    const blocked = await deliverAgentJob(outbound,async ()=>{
+      throw Object.assign(new Error('Draft exists'),{code:'LINE_DRAFT_CONFLICT',sendStatus:'NOT_SENT'});
+    });
+    assert.equal(blocked,'waiting-draft');
+    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:outbound.id,token:outbound.token,status:blocked})).status,200);
+    const waiting = await jobStatus(group,17,'reply_queued');
+    assert.equal(waiting.error,'waiting-draft');
+    now+=29_999;
+    assert.equal((await signed('/api/agent/outbox',{action:'claim'})).data.job,null);
+    now+=1;
+    const retried = (await signed('/api/agent/outbox',{action:'claim'})).data.job;
+    assert.equal(retried.id,outbound.id);
+    assert.notEqual(retried.token,outbound.token);
+    const status = await deliverAgentJob(retried,async (tool,args)=>{
       assert.equal(tool,'send_message_auto');
       assert.equal(args.expectedChatRef,group.chat);
       assert.equal(args.expectedOwnSenderRef,account);
@@ -254,7 +280,8 @@ test('Desktop webhook, room context, every adapter, persistence and protected se
     });
     assert.equal(status,'recorded');
     assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:outbound.id,token:'wrong',status})).status,409);
-    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:outbound.id,token:outbound.token,status})).status,200);
+    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:outbound.id,token:outbound.token,status})).status,409);
+    assert.equal((await signed('/api/agent/outbox',{action:'receipt',id:retried.id,token:retried.token,status})).status,200);
     await jobStatus(group,17,'sent');
 
     await push(group,18,'@Ai+m send unknown');

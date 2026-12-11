@@ -5,7 +5,7 @@
 ```text
 ช่วยติดตั้ง LINE Webhook Agent จาก Git repository ที่เปิดอยู่นี้บนเซิร์ฟเวอร์ของฉัน
 
-อ่าน AGENTS.md, DEPLOY.md และ AGENT.md ก่อน ตรวจ OS, Node.js, พอร์ต, ตำแหน่งข้อมูล, สิทธิ์ของ service user และโปรเซสเดิม ถ้าเป็น Windows ให้ใช้บัญชีที่เปิด LINE Desktop และ OpenBot อยู่ ถ้าเป็น Linux ให้ใช้เป็น Webhook กลางและอธิบายหรือจัด tunnel ไปหา Windows bridge ตาม DEPLOY.md ตามสิทธิ์ที่มี
+อ่าน `AGENTS.md`, `docs/DEPLOY.md` และ `docs/AGENT.md` จากโฟลเดอร์หลักก่อน ตรวจ OS, Node.js, พอร์ต, ตำแหน่งข้อมูล, สิทธิ์ของ service user และโปรเซสเดิม ถ้าเป็น Windows ให้ใช้บัญชีที่เปิด LINE Desktop และ OpenBot อยู่ ถ้าเป็น Linux ให้ใช้เป็น Webhook กลางและอธิบายหรือจัด tunnel ไปหา Windows bridge ตามคู่มือติดตั้งและสิทธิ์ที่มี
 
 เป้าหมายคือ LINE บัญชีส่วนตัวส่งข้อมูลผ่าน Desktop MCP มาที่ Webhook เก็บ Inbox และคิวใน SQLite แยกห้อง และให้ OpenBot ทำร่างใน Log รอบติดตั้งนี้ปิดการส่ง LINE จริง ถ้า OpenBot ใช้ไม่ได้ ให้คงระบบอ่านและเตรียม HTTP provider n8n หรือ Dify ตามค่าตั้งค่าที่ฉันมี
 

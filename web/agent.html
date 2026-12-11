@@ -83,8 +83,9 @@
     if (!data.policy) return;
     ui.jobs.replaceChildren(...data.jobs.map(job => {
       const row = element('tr');
+      const pendingSend = { 'waiting-draft':'รอช่องพิมพ์ว่าง', 'waiting-line':'รอ LINE พร้อม' }[job.error];
       const answer = [job.answer,job.citations.length && 'เอกสาร '+job.citations.join(', '),
-        job.tools.length && 'เครื่องมือ '+job.tools.join(', '),job.error].filter(Boolean).join('\n');
+        job.tools.length && 'เครื่องมือ '+job.tools.join(', '),!pendingSend && job.error].filter(Boolean).join('\n');
       const actions = element('td'); actions.className = 'actions';
       if (job.status === 'draft' && credentialReady && job.provider !== 'demo')
         action(actions,'อนุมัติส่ง','approve',{id:job.id},'ส่งร่างนี้ไปยังห้องที่เลือกใช่ไหม?');
@@ -93,7 +94,7 @@
         action(actions,'ตรวจแล้วไม่พบข้อความ','resolve-send',{id:job.id,recorded:false},'ยืนยันผลตรวจโดยไม่ส่งซ้ำ');
       }
       row.append(element('td',displayTime(job.updatedAt)),element('td',providers[job.provider] ?? job.provider),
-        element('td',statusNames[job.status] || job.status),element('td',answer),actions);
+        element('td',(job.status==='reply_queued' && pendingSend) || statusNames[job.status] || job.status),element('td',answer),actions);
       return row;
     }));
   }

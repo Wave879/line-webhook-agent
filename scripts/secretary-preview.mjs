@@ -1,8 +1,8 @@
 import { createHmac,randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
-import { createWebhookServer } from './server.mjs';
-import { createProviders } from './agent-providers.mjs';
+import { createWebhookServer } from '../src/server.mjs';
+import { createProviders } from '../src/agent/agent-providers.mjs';
 
 const simulatedDrive={
   env:{GOOGLE_DRIVE_CLIENT_ID:'preview',GOOGLE_DRIVE_CLIENT_SECRET:'preview',GOOGLE_DRIVE_REFRESH_TOKEN:'preview'},

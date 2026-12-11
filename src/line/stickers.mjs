@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-const catalog = JSON.parse(readFileSync(new URL('./line-sticker-catalog.json', import.meta.url), 'utf8'));
+const catalog = JSON.parse(readFileSync(new URL('../../assets/line-sticker-catalog.json', import.meta.url), 'utf8'));
 const legacyReferences = new Map([
   ['1/406', 'https://static.worksmobile.net/static/wm/media/message-bot-api/line_works_sticker_list_new.pdf#page=3'],
 ]);

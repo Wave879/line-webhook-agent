@@ -54,6 +54,32 @@ function prompt(job, context) {
     ...(context.facts?.length ? { roomFacts: context.facts } : {}) });
 }
 
+function openBotPrompt(job, context, prefix) {
+  const data = { question: job.input, previousTurns: [], references: [] };
+  const packet = () => prefix + JSON.stringify(data);
+  const withinBudget = () => Buffer.byteLength(packet(), 'utf8') <= 24_000;
+  if (!withinBudget()) throw providerError('openbot-request-too-large');
+
+  const add = (key, value) => {
+    if (!value) return;
+    data[key] = value;
+    if (!withinBudget()) delete data[key];
+  };
+  add('secretaryResult', context.secretaryResult);
+  add('roomBackground', context.background?.slice(0, 1600));
+  // Reserve room for retrieved context and keep the most recent turns first.
+  for (const reference of context.documents ?? []) {
+    data.references.push(reference);
+    if (!withinBudget()) data.references.pop();
+  }
+  for (const { input, answer, status } of (context.history ?? []).slice(-4).reverse()) {
+    data.previousTurns.unshift({ input: input?.slice(0, 900), answer: answer?.slice(0, 1200), status });
+    if (!withinBudget()) data.previousTurns.shift();
+  }
+  if (context.facts?.length) add('roomFacts', context.facts);
+  return packet();
+}
+
 function runTool(name, args, context, used) {
   if (name !== toolDefinition.name) return { error: 'tool-not-allowed' };
   if (typeof args === 'string') {
@@ -130,6 +156,20 @@ async function openBotCli(job,context,{ path, agent, signal, timeoutSec = 300, a
     ? '\nRead-only tool room_message_count result for this room: '+context.messageCount
     : '';
   const waitSec = Number.isFinite(timeoutSec) && timeoutSec >= 10 ? Math.min(360, Math.round(timeoutSec)) : 300;
+  const modeRules = isQa
+    ? 'Use only the current JSON, not earlier messages in this OpenBot chat.'
+      +' Answer as a draft. Do not send or open LINE. Do not run any external tools.'
+      +' QA requests contain synthetic facts; do not store them in persistent agent memory.'
+      +' For a QA lookup, answer only the code, time (HH:MM), or integer requested.'
+    : 'This request came from a bound LINE chat.'
+      +(allowTools ? ' Use only tools explicitly authorized by the bound agent’s configured permissions.' : ' Do not run any external tools.')
+      +' Do not open LINE Desktop or send messages to LINE yourself; the bridge delivers your reply.'
+      +' Keep the reply concise and clear for LINE.'
+      +(allowTools && attachmentDirectory
+        ? ' To attach a file you generated for this request, save it inside '+JSON.stringify(attachmentDirectory)
+          +' and append one [LINE_FILE] <absolute path> line per file.'
+        : ' Reply with text only.');
+  const request = openBotPrompt(job,context,instruction+'\n'+modeRules+readOnlyResult+'\n');
   // CLI arguments contain only routing identifiers. The request body is sent on stdin.
   const child = spawn(process.execPath,[path,'run',agent,'-','--id',job.id,'--wait','--timeout',waitSec+'s','--json'],{
     windowsHide:true, stdio:['pipe','pipe','ignore'],
@@ -149,23 +189,14 @@ async function openBotCli(job,context,{ path, agent, signal, timeoutSec = 300, a
       try { resolve({ code, response:JSON.parse(Buffer.concat(chunks).toString('utf8')) }); }
       catch { reject(providerError('openbot-cli-invalid-json')); }
     });
-    const modeRules = isQa
-      ? 'Use only the current JSON, not earlier messages in this OpenBot chat.'
-        +' Answer as a draft. Do not send or open LINE. Do not run any external tools.'
-        +' QA requests contain synthetic facts; do not store them in persistent agent memory.'
-        +' For a QA lookup, answer only the code, time (HH:MM), or integer requested.'
-      : 'This request came from a bound LINE chat.'
-        +(allowTools ? ' Use only tools explicitly authorized by the bound agent’s configured permissions.' : ' Do not run any external tools.')
-        +' Do not open LINE Desktop or send messages to LINE yourself; the bridge delivers your reply.'
-        +' Keep the reply concise and clear for LINE.'
-        +(allowTools && attachmentDirectory
-          ? ' To attach a file you generated for this request, save it inside '+JSON.stringify(attachmentDirectory)
-            +' and append one [LINE_FILE] <absolute path> line per file.'
-          : ' Reply with text only.');
-    child.stdin.end(instruction+'\n'+modeRules+readOnlyResult+'\n'+prompt(job,context));
+    child.stdin.end(request);
   });
   // A wait timeout does not mean OpenBot cancelled the turn; avoid blind repeats.
   if (result.code !== 0 || result.response?.ok !== true) {
+    const detail = result.response?.error;
+    if (typeof detail === 'string' && /too (?:large|long)|payload limit|\b413\b/i.test(detail)) {
+      throw providerError('openbot-request-too-large');
+    }
     throw providerError('openbot-cli-exit-'+(Number.isInteger(result.code) ? result.code : 'unknown'));
   }
   return checkedResult(result.response.answer,context,{ citations:context.documents.map(doc=>doc.id),
