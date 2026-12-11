@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)] [string] $Source,
-  [Parameter(Mandatory)] [string] $Destination
+  [Parameter(Mandatory)] [string] $Destination,
+  [switch] $WithWindowsSender
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,9 +33,20 @@ $addition = @'
                     message['media'].setdefault('sticker', {}).update(ids)
 '@
 
+if ($WithWindowsSender) {
+  $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  $senderPatch = Join-Path $PSScriptRoot 'patches/line-desktop-mcp-3.3.9-windows-sender.patch'
+  & $git -C $Source apply --check $senderPatch
+  if ($LASTEXITCODE -ne 0) { throw 'The sender patch does not match this LINE Desktop MCP source' }
+}
+
 $null = New-Item -ItemType Directory -Path $Destination
 foreach ($entry in 'src', 'node_modules', 'package.json', 'LICENSE.md') {
   Copy-Item -LiteralPath (Join-Path $Source $entry) -Destination $Destination -Recurse
 }
 $reader = $reader.Replace($anchor, $addition.TrimEnd() + [Environment]::NewLine + $anchor)
 [IO.File]::WriteAllText((Join-Path $Destination $readerPath), $reader, [Text.UTF8Encoding]::new($false))
+if ($WithWindowsSender) {
+  & $git -C $Destination apply $senderPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Could not apply the sender patch to the new MCP copy' }
+}

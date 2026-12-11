@@ -1,0 +1,141 @@
+diff --git a/src/extensions/line-plain-send.mjs b/src/extensions/line-plain-send.mjs
+index 601e34d..5c88b18 100644
+--- a/src/extensions/line-plain-send.mjs
++++ b/src/extensions/line-plain-send.mjs
+@@ -278,7 +278,17 @@ export async function sendPlainText(ui,{chatName,message,chatType,autoSend,idemp
+        if(!autoSend)return;
+        // The named DB target and signed-in sender can change while LINE opens
+        // or while a draft is staged. Recheck before the fresh pre-Return UI guard.
+-       const current=await read({...boundScope,...(pairedDirect?{}:{requireUniqueName:true})});
++       const verificationScope={...boundScope,...(pairedDirect?{}:{requireUniqueName:true})};
++       let current;
++       try {
++         current=await read(verificationScope);
++       } catch (error) {
++         if (error?.code!=='MAIN_DATABASE_AMBIGUOUS') throw error;
++         // File ownership can change briefly while another local reader polls.
++         // Recheck once while no Return has been dispatched.
++         await pause(400);
++         current=await read(verificationScope);
++       }
+        if(current.chatRef!==before.chatRef || current.chatIdentity?.kind!==chatType
+          || current.ownSenderRef!==before.ownSenderRef
+          || (pairedDirect && !needsContext && current.chatIdentity?.globalNameUnique!==true))
+diff --git a/src/extensions/line-scoped-ocr.mjs b/src/extensions/line-scoped-ocr.mjs
+index d5ba1ea..643f814 100644
+--- a/src/extensions/line-scoped-ocr.mjs
++++ b/src/extensions/line-scoped-ocr.mjs
+@@ -37,7 +37,9 @@ export function navigationOcrRegion(state, window, dimensions) {
+     && frame(item).width>100 && frame(item).height<70);
+   if(dividers.length!==1 || searches.length!==1) invalid();
+   const divider=frame(dividers[0]), search=frame(searches[0]);
+-  if(search.x+search.width>divider.x || search.y<bounds.y+40) invalid();
++  // LINE can place the search Edit 36 px below the window origin on Windows.
++  // Keep it below the title bar and wholly on the navigation side of the divider.
++  if(search.x+search.width>divider.x || search.y<bounds.y+32) invalid();
+   const scaleX=dimensions.width/bounds.width, scaleY=dimensions.height/bounds.height;
+   if(scaleX<=0 || scaleY<=0 || scaleX>1.01 || scaleY>1.01
+     || Math.abs(scaleX-scaleY)>4/Math.min(bounds.width,bounds.height)) invalid();
+diff --git a/src/extensions/line-ui.mjs b/src/extensions/line-ui.mjs
+index cf7bcc1..f5336f6 100644
+--- a/src/extensions/line-ui.mjs
++++ b/src/extensions/line-ui.mjs
+@@ -2455,8 +2455,9 @@ function hasAncestorIndex(element, expectedIndex, byIndex) {
+  * Live CUA evidence for a detached LINE chat window: its rich composer is
+  * exactly one Edit with a direct Group child named qt_scrollarea_viewport.
+  * A separate Search Edit can coexist without this rich-editor child.
+- * An empty composer serializes with neither label nor value. This condition is
+- * deliberately narrower than accepting an arbitrary Edit or an absent value.
++ * An empty composer can expose the exact English placeholder as its label.
++ * The placeholder is accepted only after proving the unique rich editor in
++ * the detached window. A nonempty draft still requires its full value.
+  */
+ function findDetachedComposerFallback(state) {
+   const edits = state.elements.filter(element => normalized(element.role) === 'edit');
+@@ -2478,7 +2479,8 @@ function findDetachedComposerFallback(state) {
+   if (value !== undefined) {
+     return { element, value, verification: 'detached-composer-value-readback' };
+   }
+-  if (exactLabels(element).length === 0) {
++  const labels = exactLabels(element);
++  if (labels.length === 0 || labels.every(label => label === 'Enter a message')) {
+     return { element, value: '', verification: 'detached-composer-empty-structure' };
+   }
+   // A nonempty label without a value has not been proven to be complete draft
+diff --git a/src/extensions/python/line-reader.py b/src/extensions/python/line-reader.py
+index 296e52d..251ac09 100644
+--- a/src/extensions/python/line-reader.py
++++ b/src/extensions/python/line-reader.py
+@@ -103,6 +103,14 @@ def run(args):
+     timings['clientBuildVerificationMs'] = round((time.perf_counter() - phase) * 1000, 3)
+     paths = list((base/'Data/db').glob('*.edb'))
+     main = [p for p in paths if not p.name.startswith(('album','chatStats','keep'))]
++    if len(main) > 1:
++        from line_active_cache import sole_active_cache
++        try:
++            active = sole_active_cache(main, find_line_process())
++        except OSError:
++            active = None
++        if active is not None:
++            main = [active]
+     if len(main) != 1:
+         raise ReaderError('MAIN_DATABASE_AMBIGUOUS')
+     try:
+diff --git a/src/extensions/python/line_active_cache.py b/src/extensions/python/line_active_cache.py
+new file mode 100644
+index 0000000..3cdfeb6
+--- /dev/null
++++ b/src/extensions/python/line_active_cache.py
+@@ -0,0 +1,52 @@
++"""Select an already-open local cache by Windows file ownership only."""
++import ctypes as ct
++from ctypes import wintypes as wt
++
++
++class RMUniqueProcess(ct.Structure):
++    _fields_ = [('pid', wt.DWORD), ('started', wt.FILETIME)]
++
++
++class RMProcessInfo(ct.Structure):
++    _fields_ = [
++        ('process', RMUniqueProcess), ('application', wt.WCHAR * 256),
++        ('service', wt.WCHAR * 64), ('type', wt.DWORD), ('status', wt.DWORD),
++        ('session', wt.DWORD), ('restartable', wt.BOOL),
++    ]
++
++
++def file_owners(path):
++    manager = ct.WinDLL('rstrtmgr')
++    manager.RmStartSession.argtypes = [ct.POINTER(wt.DWORD), wt.DWORD, wt.LPWSTR]
++    manager.RmRegisterResources.argtypes = [wt.DWORD, wt.UINT, ct.POINTER(wt.LPCWSTR),
++                                          wt.UINT, ct.c_void_p, wt.UINT, ct.c_void_p]
++    manager.RmGetList.argtypes = [wt.DWORD, ct.POINTER(wt.UINT), ct.POINTER(wt.UINT),
++                                 ct.POINTER(RMProcessInfo), ct.POINTER(wt.DWORD)]
++    manager.RmEndSession.argtypes = [wt.DWORD]
++    handle = wt.DWORD()
++    if manager.RmStartSession(ct.byref(handle), 0, ct.create_unicode_buffer(33)):
++        raise OSError('Could not start Windows file-owner query')
++    try:
++        resources = (wt.LPCWSTR * 1)(str(path))
++        if manager.RmRegisterResources(handle, 1, resources, 0, None, 0, None):
++            raise OSError('Could not register Windows file-owner query')
++        needed, count, flags = wt.UINT(), wt.UINT(), wt.DWORD()
++        result = manager.RmGetList(handle, ct.byref(needed), ct.byref(count), None, ct.byref(flags))
++        if result == 0:
++            return set()
++        if result != 234 or not 1 <= needed.value <= 128:
++            raise OSError('Windows file-owner query returned an unexpected result')
++        count.value = needed.value
++        rows = (RMProcessInfo * count.value)()
++        if manager.RmGetList(handle, ct.byref(needed), ct.byref(count), rows, ct.byref(flags)):
++            raise OSError('Windows file ownership changed during verification')
++        return {row.process.pid for row in rows[:count.value]}
++    finally:
++        manager.RmEndSession(handle)
++
++
++def sole_active_cache(candidates, line_pid):
++    if not 2 <= len(candidates) <= 12:
++        return None
++    active = [path for path in candidates if file_owners(path) == {line_pid}]
++    return active[0] if len(active) == 1 else None

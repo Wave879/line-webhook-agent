@@ -32,6 +32,16 @@
 
 ก่อนใช้ `-EnableSender` ตั้ง `LINE_AGENT_SEND_ROOM` เป็น JSON `{ "account": "<verified account reference>", "chat": "<verified chat reference>" }` ของห้องเดียวที่อนุญาต และระบุ `-CuaDriver` หรือตั้ง `LINE_MCP_CUA_DRIVER` ห้องอื่นยังเก็บ Log และทำร่างได้ตามสิทธิ์ของห้อง
 
+สำหรับ LINE Desktop MCP `v3.3.9` บน Windows ให้ใช้ Git สร้างสำเนาที่รวมแพตช์ตัวส่งกับตัวอ่านสติกเกอร์ แล้วส่งพาธ `line-desktop-mcp-sender` เข้า `-McpDir`
+
+```powershell
+.\prepare-sticker-mcp.ps1 -Source 'C:\Tools\line-desktop-mcp' -Destination 'C:\Tools\line-desktop-mcp-sender' -WithWindowsSender
+```
+
+หากใช้ AutoHotkey v2 แบบพกพา ให้กำหนด `LINE_MCP_AUTOHOTKEY` เป็นพาธเต็มของ `AutoHotkey64.exe` เปิดกลุ่มที่อนุญาตใน LINE Desktop แล้วใช้ **Open in separate window** ครั้งแรกเพื่อให้ MCP ตรวจชื่อหน้าต่างตรงกับห้อง ระบบยังตรวจบัญชี ห้อง และข้อความในช่องเขียนก่อนกดส่ง หาก LINE ขึ้นหน้าไม่ได้หรือฐานข้อมูลยังกำกวม ตัวส่งจะหยุดและรายงานสถานะใน Log
+
+ทดสอบบน Windows โดยเรียกตัวส่ง MCP โดยตรงหนึ่งครั้งในกลุ่มทดสอบที่อนุญาต MCP คืน `RECORDED_LOCAL` ซึ่งยืนยันว่าพบข้อความขาออกใหม่ใน LINE Desktop การส่งอัตโนมัติผ่าน OpenBot ควรตรวจด้วยแท็กใหม่หลังตั้งค่าบนเครื่องปลายทาง
+
 ## เชื่อม OpenBot ในโหมดร่าง
 
 1. ใน OpenBot เปิด **Permissions → Local scripts** สำหรับ Agent ที่จะใช้ แล้วตรวจด้วย CLI จากบัญชี Windows เดียวกัน
