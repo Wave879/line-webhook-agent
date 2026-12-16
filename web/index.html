@@ -71,7 +71,7 @@
     .log-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px 16px; }
     .log-heading h2 { margin: 0; }
     .log-heading output { color: var(--accent); font: .95rem var(--pixel); font-variant-numeric: tabular-nums; }
-    .log-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 210px) minmax(0, 160px); gap: 10px; margin-top: 14px; }
+    .log-filters { display: grid; grid-template-columns: minmax(0, 1.65fr) repeat(3,minmax(0,1fr)); gap: 10px; margin-top: 14px; }
     .log-filters label { margin: 0; font-size: .8rem; color: var(--muted); }
     .log-filters input, .log-filters select { min-width: 0; text-overflow: ellipsis; font-size: .88rem; }
     .log-columns {
@@ -95,9 +95,13 @@
     .log-sender button:hover { text-decoration: underline; }
     .log-type { justify-self: start; color: #cfecae; background: #1c2716; border: 1px solid #3e5631; border-radius: 3px; padding: 1px 7px; font-size: .74rem; }
     .log-type[data-media] { color: #ffd397; background: #302219; border-color: #6f5032; }
-    .log-message { margin: 0; color: #e3e8e0; white-space: pre-wrap; }
+    .log-message { margin: 0; color: #e3e8e0; }
     .log-message p { margin: 0; }
     .log-message button { display: inline-block; width: auto; margin-top: 6px; padding: 3px 9px; font-size: .8rem; }
+    .log-preview { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+    .log-preview[data-expanded="false"] { max-block-size: 2lh; overflow: hidden; }
+    .log-message .log-preview-toggle { display: block; margin: 4px 0 6px; padding: 2px 0; border: 0; background: transparent; text-align: left; }
+    .log-message .log-preview-toggle:hover { text-decoration: underline; text-underline-offset: 3px; }
     .media-dialog { width: min(900px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 14px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; }
     .media-dialog::backdrop { background: #000b; }
     .media-dialog form { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 10px; }
@@ -240,9 +244,10 @@
           <label for="log-search">ค้นหา<input type="search" id="log-search" placeholder="ค้นในข้อความ ผู้ส่ง หรือชื่อห้อง"></label>
           <label for="log-room">ห้อง<select id="log-room"><option value="">ทุกห้อง</option></select></label>
           <label for="log-type">ประเภท<select id="log-type"><option value="">ทุกประเภท</option></select></label>
+          <label for="log-agent-status">สถานะ Agent<select id="log-agent-status"><option value="">ทุกสถานะ</option><option value="pending">กำลังทำหรือรอส่ง</option><option value="issues">ส่งไม่สำเร็จหรือรอตรวจ</option><option value="sent">ส่งแล้ว</option></select></label>
         </div>
       </div>
-      <div class="log-columns log-column-head" aria-hidden="true"><span>TIME</span><span>ROOM</span><span>SENDER</span><span>TYPE</span><span>MESSAGE / DETAILS</span></div>
+      <div class="log-columns log-column-head" aria-hidden="true"><span>เวลา</span><span>ห้อง</span><span>ผู้ส่ง</span><span>ประเภท</span><span>ข้อความและสถานะ</span></div>
       <p id="inbox-empty" class="meta">ยังไม่มีเหตุการณ์ในเซสชันนี้</p>
       <ul id="inbox-list"></ul>
       <div class="log-pagination" id="log-pagination" hidden>
@@ -345,6 +350,7 @@
     const initialLogParams = new URLSearchParams(location.search);
     let linkedLogRoom = { account:initialLogParams.get('account'), chat:initialLogParams.get('chat') };
     const logType = document.querySelector('#log-type');
+    const logAgentStatus = document.querySelector('#log-agent-status');
     const logPagination = document.querySelector('#log-pagination');
     const logOlder = document.querySelector('#log-older');
     const logNewest = document.querySelector('#log-newest');
@@ -379,6 +385,13 @@
     const logClock = new Intl.DateTimeFormat('en-GB', { timeStyle: 'medium', hourCycle: 'h23' });
     const logDate = new Intl.DateTimeFormat('th-TH-u-ca-gregory', { dateStyle: 'medium' });
     let logEntries = [];
+    const expandedMessages = new Set();
+    const logPreviews = new ResizeObserver(items => {
+      for (const { target } of items) {
+        const lineHeight = parseFloat(getComputedStyle(target).lineHeight);
+        target.nextElementSibling.hidden = target.scrollHeight <= Math.ceil(lineHeight * 2);
+      }
+    });
     let logPage;
     let logBefore = '';
     let logLoading = false;
@@ -659,9 +672,12 @@
       const term = logSearch.value.trim().toLocaleLowerCase();
       const room = logRoom.value;
       const type = logType.value;
+      const states = {pending:['queued','processing','reply_queued','sending'],issues:['failed','send_failed','send_unknown'],sent:['sent']};
+      const agentStates = states[logAgentStatus.value];
       const entries = visibleRoomEntries();
       const visible = entries.filter(entry =>
-        (!room || entry.roomKey === room) && (!type || entry.type === type) && (!term || entry.searchText.includes(term)));
+        (!room || entry.roomKey === room) && (!type || entry.type === type) && (!term || entry.searchText.includes(term)) &&
+        (!agentStates || agentStates.includes(entry.agentState)));
       logCount.textContent = visible.length + ' / ' + entries.length + ' รายการ';
       inboxEmpty.hidden = visible.length > 0;
       inboxEmpty.textContent = logLoading ? 'กำลังโหลดห้องนี้…' : room && !entries.some(entry => entry.roomKey === room)
@@ -671,7 +687,11 @@
       logNewest.hidden = !room || !logBefore;
       logPagination.hidden = logOlder.hidden && logNewest.hidden;
       importNames.hidden = ![...logEntries, ...(logPage?.entries ?? [])].some(entry => entry.canImportName);
-      inbox.replaceChildren(...visible.map(entry => {
+      const loadedKeys = new Set([...logEntries, ...(logPage?.entries ?? [])].map(entry => entry.messageKey));
+      for (const key of expandedMessages) if (!loadedKeys.has(key)) expandedMessages.delete(key);
+      logPreviews.disconnect();
+      const previews = [];
+      inbox.replaceChildren(...visible.map((entry,index) => {
         const row = document.createElement('li');
         row.className = 'log-columns log-row';
         const time = document.createElement('time');
@@ -725,10 +745,37 @@
         kind.toggleAttribute('data-media', ['image', 'file', 'audio', 'video', 'sticker'].includes(entry.type));
         const message = document.createElement('div');
         message.className = 'log-message';
-        if (entry.summary || !entry.imagePath) {
-          const description = document.createElement('p');
-          description.textContent = entry.summary || '—';
-          message.append(description);
+        if(entry.tracePath) {
+          const trace=document.createElement('a');
+          trace.href=entry.tracePath;
+          trace.textContent='ดูเส้นทางข้อความ';
+          message.append(trace);
+        }
+        const messageText = [entry.summary || (!entry.imagePath ? '—' : ''),entry.agentAnswer].filter(Boolean).join('\n');
+        if (messageText) {
+          const preview = document.createElement('p');
+          preview.className = 'log-preview';
+          preview.id = 'log-preview-' + index;
+          preview.textContent = messageText;
+          const toggle = document.createElement('button');
+          toggle.type = 'button';
+          toggle.className = 'log-preview-toggle';
+          toggle.hidden = true;
+          toggle.setAttribute('aria-controls',preview.id);
+          const show = expanded => {
+            preview.dataset.expanded = String(expanded);
+            toggle.setAttribute('aria-expanded',String(expanded));
+            toggle.textContent = expanded ? 'ย่อข้อความ' : 'ดูเพิ่มเติม';
+          };
+          show(expandedMessages.has(entry.messageKey));
+          toggle.addEventListener('click',()=>{
+            const expanded = preview.dataset.expanded!=='true';
+            if (expanded) expandedMessages.add(entry.messageKey);
+            else expandedMessages.delete(entry.messageKey);
+            show(expanded);
+          });
+          message.append(preview,toggle);
+          previews.push(preview);
         }
         if (entry.imagePath) {
           const button = document.createElement('button');
@@ -774,15 +821,11 @@
             });
             message.append(retry);
           }
-          if (entry.agentAnswer) {
-            const answer = document.createElement('p');
-            answer.textContent = entry.agentAnswer;
-            message.append(answer);
-          }
         }
         row.append(time, location, sender, kind, message);
         return row;
       }));
+      for (const preview of previews) logPreviews.observe(preview);
     }
 
     function roomKey(room) {
@@ -883,15 +926,18 @@
             sent:'พบบันทึกใน LINE',failed:'AI ล้มเหลว',send_failed:'ส่งไม่สำเร็จ',
             send_unknown:'ต้องตรวจผล',cancelled:'ยกเลิก' }[event.agent?.status];
           return {
+            messageKey:JSON.stringify([event.accountId,event.chat.id,event.id ?? [event.time,senderRef,summary]]),
             roomName, roomKind, roomKey: JSON.stringify([event.accountId, event.chat.id, event.chat.kind]),
             time: Number.isFinite(event.time) ? new Date(event.time) : null,
             sender, senderRef, senderAlias, senderNameSource: event.sender.nameSource, summary,
             type: event.type, typeLabel, imagePath, sticker: content.sticker,
-            agentStatus, agentAnswer: event.agent?.answer, agentCode: event.agent?.sendCode || (!pendingSend && event.agent?.error),
+            agentStatus, agentState:event.agent?.status, agentAnswer: event.agent?.answer, agentCode: event.agent?.sendCode || (!pendingSend && event.agent?.error),
             agentRetry:event.agent?.canRetry ? {id:event.agent.id,account:event.accountId,chat:event.chat.id,
               action:event.agent.status==='failed'?'retry-ai':'retry-send'} : null,
             agentPath: agentStatus && ('/agent?' + new URLSearchParams({ account:event.accountId,chat:event.chat.id })),
             accountId: event.accountId,
+            tracePath:event.origin==='line-desktop-mcp'&&event.id&&event.accountId&&event.chat.id
+              ?'/trace?'+new URLSearchParams({account:event.accountId,chat:event.chat.id,id:event.id}):null,
             canEditSender: event.origin === 'line-desktop-mcp' && event.accountId && senderRef && !event.sender.own &&
               (!event.sender.name || senderAlias),
             canImportName: event.origin === 'line-desktop-mcp' && event.type === 'text' &&
@@ -978,6 +1024,7 @@
       logOlder.addEventListener('click', () => goToRoomPage(logPage.next));
       logNewest.addEventListener('click', () => goToRoomPage(''));
       logType.addEventListener('change', renderLog);
+      logAgentStatus.addEventListener('change', renderLog);
       if (!form && location.pathname === '/' && location.hash === '#rooms-panel') {
         location.replace('/chats'+location.search);
       } else {

@@ -129,16 +129,29 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
     assert.equal(previous.status,200);
     assert.equal(previous.data.accepted,0);
     await t.test('ทุกหน้าหลักใช้เมนูเดียวกันและหน้า Log เปิดด้วยพารามิเตอร์ห้องได้',async()=>{
-      const routes=['/','/chats','/workspace','/secretary','/agent','/agent/settings','/status'];
-      for (const path of [...routes.filter(path=>path!=='/workspace'),'/simulator']) {
+      const routes=['/overview','/','/library','/members','/chats','/secretary','/agent','/agent/settings','/settings','/mcp/config','/status','/architecture'];
+      for (const path of [...routes,'/simulator']) {
         const response=await fetch(base+path+'?'+query(group));
         assert.equal(response.status,200,path);
         const page=await response.text();
-        assert.equal((page.match(/>Webhook Log<\/a>/g)??[]).length,1,path);
+        assert.match(page,/data-nav-path="\/"[^>]*>Webhook Log<\/a>/,path);
         if(path==='/') assert.match(page,/id="log-connection"/);
+        if(path==='/architecture') {
+          assert.equal((page.match(/data-diagram-node=/g)??[]).length,19);
+          assert.match(page,/HippoRAG 2/);
+          assert.match(page,/4 · ตอบกลับ LINE/);
+          assert.match(page,/เข้าคิวส่ง · LINE Bridge/);
+          assert.match(page,/ตอบกลับแชต LINE ห้องเดิม/);
+        }
         assert.deepEqual([...page.matchAll(/data-nav-path="([^"]+)"/g)].map(match=>match[1]),routes);
         if(path!=='/simulator') assert.ok(page.includes(`data-nav-path="${path}" aria-current="page"`),path);
       }
+      const work=await fetch(base+'/?view=work&'+query(group));
+      assert.equal(work.status,200);
+      const dashboard=await work.text();
+      assert.match(dashboard,/data-center-view="work" aria-current="page"/);
+      assert.match(dashboard,/id="calendar"/);
+      assert.doesNotMatch(dashboard,/id="inbox-list"/);
     });
     await t.test('01 คัดเรื่องด่วน งาน คำถาม และตรวจ @mention',async()=>{
       await send(group,1,'ด่วน ช่วยดูงาน');
@@ -423,7 +436,7 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       const api=front+'/api/workspace';
       const toJson=async url=>(await fetch(url)).json();
       assert.deepEqual(await toJson(api),{boards:[]});
-      for(const path of ['/events','/rooms','/chats','/agent','/agent/settings','/secretary','/api/agent','/api/secretary','/navigation.js','/status','/api/status']) {
+      for(const path of ['/events','/rooms','/chats','/agent','/agent/settings','/mcp/config','/api/mcp/config','/secretary','/api/agent','/api/secretary','/api/line-center/work','/navigation.js','/status','/api/status','/architecture']) {
         assert.equal((await fetch(front+path)).status,404,path);
       }
       for(const path of ['/webhook','/api/secretary','/api/workspace']) {
@@ -437,6 +450,12 @@ test('เลขา LINE integration through signed webhook, scoped API, mock AI 
       assert.deepEqual(await toJson(api),{boards:[{id:board.data.publicId,title:'บอร์ดงานที่เผยแพร่'}]});
       assert.deepEqual((await toJson(boardUrl)).tasks,[]);
       const internal=(await secretary(group,'task',{title:'ข้อมูลหลังบ้านเท่านั้น',owner:'ผู้ดูแลหลังบ้าน',dueAt:now+min})).data;
+      const centerApi=base+'/api/line-center/work';
+      const dashboard=await toJson(centerApi+'?'+query(group));
+      assert.equal(dashboard.title,group.name);
+      assert.ok(dashboard.tasks.some(row=>row.title===internal.title&&row.assignee===internal.owner));
+      assert.ok(!(await toJson(centerApi+'?'+query(direct))).tasks.some(row=>row.title===internal.title));
+      assert.deepEqual((await toJson(boardUrl)).tasks,[]);
       assert.equal((await secretary(direct,'publish-task',{id:internal.id,title:'รายการข้ามห้อง'})).status,404);
       assert.equal((await secretary(group,'publish-task',{id:internal.id,title:'ส่งเอกสาร'})).status,200);
       assert.deepEqual(await toJson(boardUrl),{id:board.data.publicId,title:'บอร์ดงานที่เผยแพร่',meetings:[],tasks:[{

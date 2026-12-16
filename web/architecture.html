@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>แผนภาพระบบ · LINE CENTER</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.55 system-ui,sans-serif}
+  .diagram-scroll{overflow:auto;border:1px solid var(--line);border-radius:12px;background:#0c1418}
+  .diagram-scroll:focus-visible{outline:2px solid var(--desk-green);outline-offset:3px}
+  .diagram-scroll svg{display:block;width:100%;height:auto;min-width:1160px;font-family:"Leelawadee UI",Tahoma,system-ui,sans-serif}
+  .group{fill:#111c20;stroke:var(--tone);stroke-opacity:.42}
+  .section-title{fill:var(--tone);font-size:16px;font-weight:700}
+  .card{fill:#1b292e;stroke:var(--tone);stroke-opacity:.58}
+  .decision,.proposed{stroke-dasharray:5 4}
+  .node-label{fill:#eaf0ed;text-anchor:middle;dominant-baseline:middle;font-size:15.5px}
+  .main-label{font-weight:700}
+  .wire{fill:none;stroke:#9fb9ba;stroke-width:1.75;marker-end:url(#arch-arrow)}
+  .wire.both{marker-start:url(#arch-arrow)}
+  .wire.planned{stroke:#d7b778;stroke-dasharray:5 4;marker-start:url(#arch-planned);marker-end:url(#arch-planned)}
+  .wire-label{fill:#dce9e8;font-size:13px;text-anchor:middle;paint-order:stroke;stroke:#101b20;stroke-width:5px;stroke-linejoin:round}
+</style>
+<main>
+  <header><h1>แผนภาพระบบ LINE CENTER</h1></header>
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="แผนภาพสถาปัตยกรรม LINE CENTER">
+    <svg viewBox="0 0 1600 1327" role="img" aria-labelledby="architecture-title architecture-desc" xmlns="http://www.w3.org/2000/svg">
+      <title id="architecture-title">สถาปัตยกรรม LINE CENTER</title>
+      <desc id="architecture-desc">ผู้ใช้ส่งข้อความผ่าน LINE Connector ไปยัง Webhook และ Log ข้อความที่ตรงเงื่อนไขเข้า Agent Worker ซึ่งใช้ OpenBot แล้วบันทึกร่าง คำตอบที่อนุมัติหรืออยู่ในห้องที่เปิดส่งอัตโนมัติเข้าคิวให้ LINE Bridge ส่งกลับห้องเดิม มีแผนเพิ่ม HippoRAG 2 และแยกหน้าเช็กงานสาธารณะจากหลังบ้าน</desc>
+      <defs>
+        <marker id="arch-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#9fb9ba"/></marker>
+        <marker id="arch-planned" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#d7b778"/></marker>
+      </defs>
+      <g style="--tone:#b6ef81"><rect x="28" y="128" width="437" height="405" rx="15" class="group"/><text x="44" y="157" class="section-title" >1 · LINE Connector — Windows</text></g>
+    <g style="--tone:#9be1f6"><rect x="492" y="128" width="505" height="598" rx="15" class="group"/><text x="508" y="157" class="section-title" >2 · LINE CENTER Backend — Node.js + SQLite · พอร์ต 3038</text></g>
+    <g style="--tone:#dec8fa"><rect x="1047" y="128" width="525" height="598" rx="15" class="group"/><text x="1063" y="157" class="section-title" >3 · Agent — จัดการงาน ค้นข้อมูล และร่างคำตอบ</text></g>
+    <g style="--tone:#b6ef81"><rect x="545" y="797" width="1027" height="258" rx="15" class="group"/><text x="561" y="825" class="section-title">4 · ตอบกลับ LINE</text></g>
+    <g style="--tone:#9be1f6"><rect x="510" y="1098" width="1062" height="203" rx="15" class="group"/><text x="526" y="1127" class="section-title" >5 · หน้าเว็บ — HTML / CSS / JavaScript</text></g>
+      <path d="M247 83V176" class="wire"/>
+    <path d="M247 247V293" class="wire"/>
+    <path d="M247 364V410" class="wire"/>
+    <path d="M436 448H478V219H520" class="wire"/><text x="471" y="324" class="wire-label" transform="rotate(-90 471 324)">ส่งเหตุการณ์</text>
+    <path d="M746 260V311" class="wire"/>
+    <path d="M746 386V442" class="wire"/>
+    <path d="M745 556V581H634V610" class="wire"/><text x="665" y="571" class="wire-label" >ไม่ตรง</text>
+    <path d="M928 500H1023V227H1078" class="wire"/><text x="973" y="483" class="wire-label" >ตรง เช่น มี @Ai+m</text>
+    <path d="M1187 278V394" class="wire both"/><text x="1187" y="339" class="wire-label" >ข้อมูลล่าสุด / ผลการจัดการงาน</text>
+    <path d="M1430 278V394" class="wire both planned"/><text x="1430" y="339" class="wire-label" >ค้นและรับหลักฐาน</text>
+    <path d="M1309 278V612" class="wire both"/><text x="1245" y="566" class="wire-label" >ส่งบริบท / คืนร่าง</text>
+    <path d="M972 351H1008V752H480V1070H763V1149" class="wire"/>
+    <path d="M1080 461H1036V770H515V1086H904V1149" class="wire"/>
+    <path d="M986 1211H1149" class="wire"/><text x="1068" y="1197" class="wire-label" >เลือกงานหรือนัดเพื่อเผยแพร่</text>
+    <path d="M1536 227H1586V784H666V844" class="wire"/><text x="1121" y="776" class="wire-label">Agent Worker รับร่างจาก OpenBot</text>
+    <path d="M765 886H782" class="wire"/>
+    <path d="M1045 886H1070" class="wire"/><text x="1057" y="873" class="wire-label">ใช่</text>
+    <path d="M913 945V970" class="wire"/><text x="931" y="962" class="wire-label">ยัง</text>
+    <path d="M1308 886H1338" class="wire"/>
+      <g style="--tone:#b6ef81" data-diagram-node="U"><rect x="60" y="22" width="405" height="61" rx="11" class="card"/><text x="262.5" y="53.5" class="node-label main-label" >ผู้ใช้ LINE · ส่งข้อความในกลุ่มหรือแชตส่วนตัว</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="L"><rect x="60" y="179" width="375" height="67" rx="11" class="card"/><text x="247.5" y="213.5" class="node-label main-label" >LINE Desktop · บัญชี LINE ที่ล็อกอินอยู่</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="M"><rect x="60" y="296" width="375" height="67" rx="11" class="card"/><text x="247.5" y="330.5" class="node-label main-label" >LINE Desktop MCP v3.3.9 · Node.js / stdio</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="B"><rect x="60" y="413" width="375" height="70" rx="11" class="card"/><text x="247.5" y="449" class="node-label main-label" >LINE Bridge · อ่านแชตในห้องที่เปิด Watch</text></g>
+    <g style="--tone:#9be1f6" data-diagram-node="W"><rect x="522" y="175" width="448" height="84" rx="11" class="card"/><text x="746" y="207" class="node-label main-label" >POST /webhook · ตรวจ HMAC</text><text x="746" y="229" class="node-label" >และแยกบัญชี ห้อง ผู้ส่ง และชนิดข้อความ</text></g>
+    <g style="--tone:#9be1f6" data-diagram-node="SAVE"><rect x="522" y="313" width="448" height="72" rx="11" class="card"/><text x="746" y="339" class="node-label main-label" >บันทึกเหตุการณ์ใน SQLite</text><text x="746" y="361" class="node-label" >และแสดงใน Webhook Log</text></g>
+    <g style="--tone:#9be1f6" data-diagram-node="Q"><path class="card decision" d="M745 444L926 499L745 554L564 499Z"/><text x="745" y="489" class="node-label main-label" >ข้อความตรงเงื่อนไข</text><text x="745" y="511" class="node-label" >เรียก Agent ของห้องไหม?</text></g>
+    <g style="--tone:#9be1f6" data-diagram-node="LOGONLY"><rect x="525" y="613" width="218" height="67" rx="11" class="card"/><text x="634" y="647.5" class="node-label main-label" >เก็บใน Log อย่างเดียว</text></g>
+    <g style="--tone:#dec8fa" data-diagram-node="A"><rect x="1081" y="179" width="454" height="97" rx="11" class="card"/><text x="1308" y="217.5" class="node-label main-label" >Agent Worker · อ่านคำถาม บริบทห้อง</text><text x="1308" y="239.5" class="node-label" >และประวัติที่เกี่ยวข้อง</text></g>
+    <g style="--tone:#dec8fa" data-diagram-node="T"><rect x="1081" y="397" width="212" height="112" rx="11" class="card"/><text x="1187" y="432" class="node-label main-label" >งานและปฏิทิน</text><text x="1187" y="454" class="node-label" >อ่านสถานะล่าสุด หรือบันทึกงาน</text><text x="1187" y="476" class="node-label" >จากคำสั่งที่รองรับ</text></g>
+    <g style="--tone:#dec8fa" data-diagram-node="R"><rect x="1324" y="397" width="211" height="112" rx="11" class="card proposed"/><text x="1429.5" y="432" class="node-label main-label" >HippoRAG 2 · แผนเพิ่ม</text><text x="1429.5" y="454" class="node-label" >สำหรับค้นเอกสาร</text><text x="1429.5" y="476" class="node-label" >และแหล่งอ้างอิง</text></g>
+    <g style="--tone:#dec8fa" data-diagram-node="O"><rect x="1155" y="615" width="309" height="77" rx="11" class="card"/><text x="1309.5" y="643.5" class="node-label main-label" >OpenBot CLI · รับคำถามพร้อมบริบท</text><text x="1309.5" y="665.5" class="node-label" >แล้วคืนร่างคำตอบ</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="DRAFT"><rect x="568" y="847" width="196" height="80" rx="11" class="card"/><text x="666" y="876" class="node-label main-label">บันทึกร่างและสถานะ</text><text x="666" y="898" class="node-label">ใน LINE CENTER</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="APPROVAL"><path class="card decision" d="M913 830L1043 886L913 943L784 886Z"/><text x="913" y="875" class="node-label main-label">อนุมัติร่างแล้ว</text><text x="913" y="897" class="node-label">หรือห้องเปิดส่งอัตโนมัติ?</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="HOLD"><rect x="813" y="972" width="200" height="61" rx="11" class="card"/><text x="913" y="1003" class="node-label main-label">ร่างรออนุมัติใน Log</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="SEND"><rect x="1072" y="847" width="235" height="80" rx="11" class="card"/><text x="1189.5" y="876" class="node-label main-label">เข้าคิวส่ง · LINE Bridge</text><text x="1189.5" y="898" class="node-label">ส่งผ่าน LINE Desktop MCP</text></g>
+    <g style="--tone:#b6ef81" data-diagram-node="DELIVERED"><rect x="1340" y="847" width="204" height="80" rx="11" class="card"/><text x="1442" y="876" class="node-label main-label">ตอบกลับแชต LINE ห้องเดิม</text><text x="1442" y="898" class="node-label">อัปเดตผลการส่งใน Log</text></g>
+    <g style="--tone:#9be1f6" data-diagram-node="ADMIN"><rect x="540" y="1152" width="445" height="118" rx="11" class="card"/><text x="762.5" y="1190" class="node-label main-label" >LINE CENTER หลังบ้าน · 3038</text><text x="762.5" y="1212" class="node-label" >Webhook Log + งานและปฏิทิน</text><text x="762.5" y="1234" class="node-label" >สลับแท็บโดยคงห้องเดิม</text></g>
+    <g style="--tone:#9be1f6" data-diagram-node="PUBLIC"><rect x="1151" y="1152" width="386" height="118" rx="11" class="card"/><text x="1344" y="1190" class="node-label main-label" >หน้าเช็กงานสำหรับคนทั่วไป · 3039</text><text x="1344" y="1212" class="node-label" >อ่านอย่างเดียว</text><text x="1344" y="1234" class="node-label" >เฉพาะงานและนัดที่เผยแพร่</text></g>
+    </svg>
+  </div>
+</main>
+</html>

@@ -42,8 +42,19 @@ const scope = room => JSON.stringify([room.account,room.chat]);
 const labelDate = timestamp => new Date(timestamp).toLocaleString('th-TH',{ timeZone:'Asia/Bangkok',hour12:false });
 const clipped = (value,limit=240) => typeof value==='string' ? value.slice(0,limit) : '';
 
-function commandDate(value) {
-  if(!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value??'')) bad('ใช้รูปแบบวันและเวลา YYYY-MM-DD HH:mm');
+export function commandDate(value,reference=Date.now()) {
+  const relative=/^(วันนี้|พรุ่งนี้|มะรืน|อาทิตย์นี้|จันทร์นี้|อังคารนี้|พุธนี้|พฤหัสนี้|ศุกร์นี้|เสาร์นี้)\s+(\d{1,2}):(\d{2})$/.exec(value??'');
+  if(relative){
+    const [,day,hour,minute]=relative;
+    if(Number(hour)>23||Number(minute)>59)bad('เวลาไม่ถูกต้อง กรุณาระบุเวลา HH:mm');
+    const weekdays=['อาทิตย์นี้','จันทร์นี้','อังคารนี้','พุธนี้','พฤหัสนี้','ศุกร์นี้','เสาร์นี้'];
+    const currentDay=new Date(reference+7*60*minuteMs).getUTCDay();
+    const days={วันนี้:0,พรุ่งนี้:1,มะรืน:2};
+    const offset=Object.hasOwn(days,day)?days[day]:(weekdays.indexOf(day)-currentDay+7)%7;
+    const target=dayStart(reference)+offset*dayMs+Number(hour)*60*minuteMs+Number(minute)*minuteMs;
+    return date(target);
+  }
+  if(!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value??'')) bad('ระบุวันและเวลาให้ครบ เช่น พรุ่งนี้ 15:00 หรือ YYYY-MM-DD HH:mm');
   const timestamp=date(value.replace(' ','T')+'+07:00');
   if(new Date(timestamp+7*60*minuteMs).toISOString().slice(0,16)!==value.replace(' ','T')) bad('วันนัดหรือกำหนดส่งไม่ถูกต้อง');
   return timestamp;
@@ -144,6 +155,11 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
     const labels=new Map(items(room,'public-meeting').map(row=>[row.id,row.title]));
     return items(room,'meeting').filter(meeting=>labels.has(meeting.id)&&meeting.state!=='cancelled')
       .map(meeting=>({title:labels.get(meeting.id),start:meeting.start,end:meeting.end}));
+  }
+  function workDashboard(room) {
+    const tasks=items(room,'task').map(({id,sourceId,title,dueAt,status,assigner,owner})=>({id,sourceId,title,dueAt,status,assigner,assignee:owner}));
+    const meetings=items(room,'meeting').filter(row=>row.state!=='cancelled').map(({title,start,end})=>({title,start,end}));
+    return {tasks,meetings};
   }
   function summary(room,from,to) {
     const {rows,truncated}=events(room,from,to);
@@ -312,11 +328,11 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       try {
         if (verb==='มอบหมาย') {
           const existing=items(room,'task').find(task=>task.sourceId===job.eventId);
-          const task=existing??await handle(room,{action:'task',eventId:job.eventId,title,owner:second,dueAt:commandDate(third)});
+          const task=existing??await handle(room,{action:'task',eventId:job.eventId,title,owner:second,dueAt:commandDate(third,record.time)});
           return 'บันทึกงาน '+task.title+' · ผู้มอบหมาย '+(task.assigner||'ยังไม่ทราบชื่อ')+' · ผู้รับผิดชอบ '+task.owner+' · ส่ง '+labelDate(task.dueAt);
         }
         const existing=items(room,'meeting').find(meeting=>meeting.sourceId===job.eventId);
-        const meeting=existing??await handle(room,{action:'meeting',eventId:job.eventId,title,start:commandDate(second),end:commandDate(third)});
+        const meeting=existing??await handle(room,{action:'meeting',eventId:job.eventId,title,start:commandDate(second,record.time),end:commandDate(third,record.time)});
         if(meeting.conflict) return 'ยังไม่ได้บันทึกนัด เพราะเวลาชนกับ '+meeting.clashes.map(row=>row.title).join(', ');
         return 'บันทึกนัด '+meeting.title+' · '+labelDate(meeting.start)+' ถึง '+labelDate(meeting.end);
       } catch(error) {
@@ -550,5 +566,5 @@ export function createSecretary(db,{now=Date.now,env=process.env,request=fetch,n
       default: bad('ไม่รองรับคำสั่งเลขานี้');
     }
   }
-  return { snapshot,handle,policy,settings,publicBoard,publicTasks,publicMeetings,recall,answer };
+  return { snapshot,handle,policy,settings,publicBoard,publicTasks,publicMeetings,workDashboard,recall,answer };
 }

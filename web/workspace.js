@@ -1,6 +1,7 @@
 const element=id=>document.getElementById(id);
 const set=(id,text)=>{element(id).textContent=text;};
 const roomPicker=element('room');
+const center=document.documentElement.dataset.center==='work';
 const formatDay=new Intl.DateTimeFormat('th-TH',{dateStyle:'long',timeZone:'Asia/Bangkok'});
 const formatTime=new Intl.DateTimeFormat('th-TH',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Bangkok'});
 const formatMonth=new Intl.DateTimeFormat('th-TH',{month:'long',year:'numeric',timeZone:'UTC'});
@@ -31,6 +32,12 @@ function taskRow(task,short=false){
   info.append(node('strong',task.title),node('p',due));
   const names=[task.assigner&&'ผู้มอบหมาย '+task.assigner,task.assignee&&'ผู้รับผิดชอบ '+task.assignee].filter(Boolean);
   if(names.length) info.append(node('p',names.join(' · ')));
+  if(center&&task.sourceId){
+    const selected=roomPicker.value.split('/');
+    const source=node('a','ข้อความต้นทาง');
+    source.href='/trace?'+new URLSearchParams({account:selected[0],chat:selected[1],id:task.sourceId});
+    info.append(source);
+  }
   const status=task.status==='done'?'เสร็จแล้ว':overdue(task)?'เกินกำหนด':task.status==='waiting'?'รอข้อมูล':'กำลังดำเนินการ';
   const label=short?formatTime.format(task.dueAt):status;
   li.append(info,node('span',label,'chip '+(task.status==='done'?'complete':overdue(task)?'late':'')));
@@ -49,13 +56,18 @@ function renderTasks(){
   const done=tasks.filter(task=>task.status==='done');
   const late=active.filter(overdue);
   set('metric-total',tasks.length);set('metric-active',active.length);set('metric-late',late.length);set('metric-done',done.length);
-  const selected={all:tasks,active,done,late}[element('task-filter').value];
-  fillList('task-list',[...selected].sort(dueOrder).map(task=>taskRow(task)),'ไม่มีงานในสถานะนี้');
+  const filter=element('task-filter').value;
+  const query=element('task-search').value.trim().toLocaleLowerCase('th');
+  const selected={all:tasks,active,done,late}[filter].filter(task=>!query||
+    [task.title,task.assignee,task.assigner].some(value=>String(value??'').toLocaleLowerCase('th').includes(query)));
+  document.querySelectorAll('[data-task-status]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.taskStatus===filter)));
+  set('task-count',selected.length+' งาน');
+  fillList('task-list',[...selected].sort(dueOrder).map(task=>taskRow(task)),query?'ไม่พบงานที่ตรงกับคำค้น':'ไม่มีงานในสถานะนี้');
   const now=Date.now();
   const upcoming=active.filter(task=>task.dueAt>=now&&task.dueAt<=now+7*86_400_000).sort(dueOrder).slice(0,5);
   fillList('upcoming-list',upcoming.map(task=>taskRow(task)),'ไม่มีงานที่จะครบกำหนดใน 7 วันข้างหน้า');
   const future=meetings.filter(meeting=>meeting.end>=now).sort((a,b)=>a.start-b.start).slice(0,5);
-  fillList('appointment-list',future.map(meetingRow),'ยังไม่มีนัดหมายที่เผยแพร่');
+  fillList('appointment-list',future.map(meetingRow),center?'ยังไม่มีนัดหมายที่กำลังจะมาถึง':'ยังไม่มีนัดหมายที่เผยแพร่');
 }
 function selectDay(key){
   selectedDay=key;
@@ -94,14 +106,16 @@ function changeMonth(step){
   renderCalendar();
 }
 async function read(search=''){
-  const response=await fetch('/api/workspace'+search);
+  const response=await fetch((center?'/api/line-center/work':'/api/workspace')+search);
   const result=await response.json();
   if(!response.ok) throw Error(result.error??'โหลดรายการงานไม่สำเร็จ');
   return result;
 }
 async function load(){
   const current=++sequence;
-  const search='?'+new URLSearchParams({board:roomPicker.value});
+  const [account,chat]=center?roomPicker.value.split('/'):[];
+  const selection=center?{account,chat}:{board:roomPicker.value};
+  const search='?'+new URLSearchParams(selection);
   roomPicker.disabled=true;
   element('dashboard').hidden=true;
   set('notice','กำลังโหลดรายการงาน…');
@@ -111,12 +125,14 @@ async function load(){
     tasks=board.tasks;
     meetings=board.meetings;
     set('room-title',board.title);
-    set('room-status',tasks.length+' งานที่เปิดให้ตรวจสอบ');
-    set('top-count',roomPicker.options.length+' รายการงาน · '+tasks.length+' งาน');
-    history.replaceState(null,'','/'+search+location.hash);
+    set('room-status',tasks.length+(center?' งานในห้องนี้':' งานที่เปิดให้ตรวจสอบ'));
+    const pageParams=new URLSearchParams(selection);
+    if(center) {
+      pageParams.set('view','work');
+      window.setNavigationRoom?.(account,chat);
+    }
+    history.replaceState(null,'','/?'+pageParams+location.hash);
     renderTasks();renderCalendar();
-    element('top-count').hidden=false;
-    element('connection').hidden=false;
     element('dashboard').hidden=false;
     set('notice','');
   } catch(error){
@@ -129,6 +145,21 @@ async function load(){
 
 roomPicker.onchange=()=>void load();
 element('task-filter').onchange=renderTasks;
+element('task-search').oninput=renderTasks;
+for(const button of document.querySelectorAll('[data-task-status]')) button.onclick=()=>{
+  element('task-filter').value=button.dataset.taskStatus;
+  renderTasks();
+  location.hash='tasks';
+};
+function updateNavigation(){
+  const hash=location.hash||'#main';
+  for(const link of document.querySelectorAll('.flow-nav a')) {
+    if(link.hash===hash) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+}
+window.addEventListener('hashchange',updateNavigation);
+updateNavigation();
 element('prev-month').onclick=()=>changeMonth(-1);
 element('next-month').onclick=()=>changeMonth(1);
 const theme=element('theme');
@@ -139,27 +170,31 @@ function setTheme(dark){
   theme.setAttribute('aria-label',theme.title);
   theme.textContent=dark?'☀':'☾';
 }
-try{setTheme(localStorage.getItem('line-workspace-theme')==='dark');}catch{setTheme(false);}
-theme.onclick=()=>{
-  const dark=document.documentElement.dataset.theme!=='dark';
-  setTheme(dark);
-  try{localStorage.setItem('line-workspace-theme',dark?'dark':'light');}catch{}
-};
+if(theme) {
+  try{setTheme(localStorage.getItem('line-workspace-theme')==='dark');}catch{setTheme(false);}
+  theme.onclick=()=>{
+    const dark=document.documentElement.dataset.theme!=='dark';
+    setTheme(dark);
+    try{localStorage.setItem('line-workspace-theme',dark?'dark':'light');}catch{}
+  };
+}
 
 async function initialize(loadBoard=true){
   try {
-    const {boards}=await read();
-    if(!boards.length){set('notice','ยังไม่มีรายการงานที่เปิดให้ตรวจสอบ');return;}
+    const data=await read();
+    const boards=center?data.rooms.map(room=>({id:room.account+'/'+room.chat,
+      title:room.name+(room.kind==='group'?' · กลุ่ม':' · ส่วนตัว')})):data.boards;
+    if(!boards.length){set('notice',center?'ยังไม่พบห้อง LINE':'ยังไม่มีรายการงานที่เปิดให้ตรวจสอบ');return;}
     roomPicker.replaceChildren(...boards.map(board=>new Option(board.title,board.id)));
-    const requested=new URLSearchParams(location.search).get('board');
+    const params=new URLSearchParams(location.search);
+    const requested=center?params.get('account')+'/'+params.get('chat'):params.get('board');
     if(boards.some(board=>board.id===requested)) roomPicker.value=requested;
     if(loadBoard) await load();
     else {
       element('dashboard').hidden=false;
-      element('top-count').hidden=true;
       tasks=[];meetings=[];
-      set('room-title','เลือกรายการงาน');
-      set('room-status','เลือกจากรายการที่ยังเปิดให้ตรวจสอบ');
+      set('room-title',center?'เลือกห้อง LINE':'เลือกรายการงาน');
+      set('room-status',center?'เลือกห้องจากรายการด้านบน':'เลือกจากรายการที่ยังเปิดให้ตรวจสอบ');
       roomPicker.selectedIndex=-1;
       renderTasks();renderCalendar();
     }

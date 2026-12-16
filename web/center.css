@@ -1,0 +1,31 @@
+*{box-sizing:border-box}
+body{margin:0;background:#0e1315;color:#eaf0ed;font:15px/1.6 system-ui,"Leelawadee UI",sans-serif}
+[hidden]{display:none!important}
+header p,.center-muted{color:#a8b7b4}
+h1,h2,h3,p{margin:0 0 12px}h2{font-size:1.14rem}h3{font-size:1rem}
+.center-filters{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-bottom:18px}
+.center-filters label{display:grid;gap:5px;min-width:0;flex:1 1 150px}
+.center-filters label:first-child{flex-basis:230px}
+input,select,button{font:inherit;padding:9px 11px;border:1px solid #415259;border-radius:7px;background:#101719;color:inherit;max-width:100%;min-width:0}
+button{cursor:pointer;color:#b6ef81}button:disabled{opacity:.5;cursor:default}
+a{color:#b6ef81;text-underline-offset:4px}
+:focus-visible{outline:2px solid #b6ef81;outline-offset:3px}
+.center-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:14px;margin-bottom:20px}
+.center-card,.center-record{padding:20px;background:#171f22;border:1px solid #2b383e;border-radius:12px;min-width:0;overflow-wrap:anywhere}
+.center-card strong{display:block;font-size:1.65rem;color:#b6ef81;margin-bottom:5px}
+.center-record{margin-bottom:12px}
+.center-record p,.center-record pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.center-record pre{font:inherit;margin:8px 0}
+.center-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.center-table{overflow:auto;border:1px solid #2b383e;border-radius:10px}
+table{border-collapse:collapse;width:100%;min-width:600px}
+td,th{padding:12px;text-align:left;vertical-align:top;border-bottom:1px solid #2b383e}
+th{font-size:.85rem;color:#a8b7b4}td small{display:block;color:#a8b7b4;overflow-wrap:anywhere}
+.center-tag{display:inline-block;padding:2px 9px;border:1px solid #415259;border-radius:5px;color:#b6ef81;font-size:.85rem}
+.center-error{color:#ffb6a9!important}
+.center-timeline{list-style:none;padding:0;display:grid;gap:12px;margin:18px 0}
+.center-timeline li{border-left:3px solid #b6ef81;padding:8px 16px;background:#171f22}
+.center-timeline small{display:block;color:#a8b7b4}
+.center-note{padding:14px 18px;border-left:3px solid #415259;color:#a8b7b4;margin:14px 0}
+#notice{min-height:24px;margin-bottom:12px}
+.center-preview{max-width:300px;max-height:220px;object-fit:contain;display:block;margin-top:12px;border-radius:6px}

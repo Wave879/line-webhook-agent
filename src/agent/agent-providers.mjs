@@ -52,6 +52,7 @@ function checkedResult(answer, context, { session, tools = [], citations = [] } 
 
 function prompt(job, context) {
   return JSON.stringify({ question: job.input, previousTurns: context.history, references: context.documents,
+    messageReferences:context.messageReferences??[],
     ...(context.secretaryResult ? { secretaryResult:context.secretaryResult } : {}),
     ...(context.background ? { roomBackground: context.background } : {}),
     ...(context.facts?.length ? { roomFacts: context.facts } : {}) });
@@ -71,7 +72,7 @@ function openBotPrompt(job, context, prefix) {
   add('secretaryResult', context.secretaryResult);
   add('roomBackground', context.background?.slice(0, 1600));
   // Reserve room for retrieved context and keep the most recent turns first.
-  for (const reference of context.documents ?? []) {
+  for (const reference of [...(context.documents??[]),...(context.messageReferences??[])]) {
     data.references.push(reference);
     if (!withinBudget()) data.references.pop();
   }

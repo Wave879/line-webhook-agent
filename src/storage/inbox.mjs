@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createAgentStore } from '../agent/agent-store.mjs';
 import { createSecretary } from '../agent/secretary.mjs';
+import { createCenterStore } from './center-store.mjs';
 
 export function createInbox(file = ':memory:', agentOptions) {
   const db = new DatabaseSync(file);
@@ -34,12 +35,14 @@ export function createInbox(file = ':memory:', agentOptions) {
   const insertLink = db.prepare('INSERT OR IGNORE INTO sender_links (account,target,author,name,source) VALUES (?,?,?,?,?)');
   const knownLinks = db.prepare('SELECT account,target,author,name,source FROM sender_links');
   const countRoom = db.prepare('SELECT count(*) AS count FROM events WHERE account=? AND chat=?');
-  const agent = agentOptions ? createAgentStore(db,agentOptions) : null;
+  const center = createCenterStore(db);
+  const agent = agentOptions ? createAgentStore(db,{...agentOptions,center}) : null;
   const secretary = agent ? createSecretary(db,agentOptions.secretaryOptions) : null;
   const max = Number.MAX_SAFE_INTEGER;
   return {
     agent,
     secretary,
+    center,
     count(account,chat) { return countRoom.get(account,chat).count; },
     save(records, { live = false } = {}) {
       db.exec('BEGIN IMMEDIATE');
@@ -53,6 +56,10 @@ export function createInbox(file = ':memory:', agentOptions) {
           const inserted = insert.run(key, row.origin, account, chat, id, row.sender.id ?? null,
             Number.isSafeInteger(row.time) ? row.time : -1, JSON.stringify(row)).changes;
           count += inserted;
+          if (inserted && account && chat && id) {
+            center.trace(account,chat,id,'received','completed',{delivery:live?'live':'history'});
+            center.trace(account,chat,id,'stored');
+          }
           if (inserted && live) agent?.enqueue(row, { live: true });
           if (account && row.sender.id) {
             for (const link of linkedNames ?? []) insertLink.run(account, link.target, row.sender.id, link.name, link.source);

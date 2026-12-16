@@ -2,64 +2,60 @@
 <html lang="th">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CEO FLOW · เช็กงาน</title>
+<title>LINE CENTER · งานและปฏิทิน</title>
 <link rel="stylesheet" href="/workspace.css">
 <a class="skip" href="#main">ไปยังเนื้อหา</a>
 <header class="flow-top">
   <div class="flow-bar">
-    <a class="brand" href="#main" aria-label="CEO FLOW ภาพรวม">CEO <span>FLOW</span></a>
-    <nav class="flow-nav" aria-label="เมนูเช็กงาน"><a href="#main" aria-current="page">ภาพรวม</a><a href="#tasks">งาน</a><a href="#schedule">ปฏิทิน</a></nav>
-    <div class="flow-actions">
-      <span class="top-count" id="top-count" hidden></span>
-      <span class="connection" id="connection" hidden>Online</span>
-      <button type="button" id="theme" title="โหมดมืด" aria-label="โหมดมืด" aria-pressed="false">☾</button>
-    </div>
+    <a class="brand" href="#main" aria-label="LINE CENTER ภาพรวม"><span class="brand-mark" aria-hidden="true">L</span>LINE CENTER</a>
+    <nav class="flow-nav" aria-label="เมนูเช็กงาน">
+      <a href="#main" aria-current="page">ภาพรวม</a><a href="#tasks">งาน</a><a href="#schedule">ปฏิทิน</a>
+    </nav>
+    <label class="board-picker" for="room"><span>บอร์ด</span><select id="room" aria-label="บอร์ด" disabled></select></label>
+    <button type="button" id="theme" title="โหมดมืด" aria-label="โหมดมืด" aria-pressed="false">☾</button>
   </div>
 </header>
-  <main id="main">
-    <div id="notice" role="status" aria-live="polite">กำลังโหลดข้อมูล…</div>
-    <div id="dashboard" hidden>
-      <section class="room-banner" aria-labelledby="flow-title">
-        <div class="hero-top">
-          <div class="hero-heading"><span class="brand-mark" aria-hidden="true"><span></span></span><div>
-            <h1 id="flow-title">CEO <span>FLOW</span></h1><p>เช็กสถานะงาน กำหนดส่ง และนัดหมาย</p>
-          </div></div>
-          <div class="hero-info">
-            <h2 id="room-title"></h2>
-            <label for="room">รายการงาน<select id="room" disabled></select></label>
-          </div>
+<main id="main">
+  <div id="notice" role="status" aria-live="polite">กำลังโหลดข้อมูล…</div>
+  <div id="dashboard" hidden>
+    <header class="room-banner">
+      <div><h1 id="room-title">บอร์ดงาน</h1><p id="room-status"></p></div>
+      <a class="agenda-link" href="#schedule">เปิดปฏิทิน <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <div class="metrics" aria-label="กรองงานจากสถิติ">
+      <button type="button" class="metric all" data-task-status="all"><span>งานทั้งหมด</span><strong id="metric-total">0</strong></button>
+      <button type="button" class="metric active" data-task-status="active"><span>ยังไม่เสร็จ</span><strong id="metric-active">0</strong></button>
+      <button type="button" class="metric late" data-task-status="late"><span>เกินกำหนด</span><strong id="metric-late">0</strong></button>
+      <button type="button" class="metric done" data-task-status="done"><span>เสร็จแล้ว</span><strong id="metric-done">0</strong></button>
+    </div>
+
+    <div class="layout">
+      <section class="panel" id="tasks" aria-labelledby="task-heading">
+        <header class="section-head"><h2 id="task-heading">รายการงาน</h2><output id="task-count" aria-live="polite"></output></header>
+        <div class="task-tools">
+          <label class="filter-label">ค้นหางาน<input id="task-search" type="search" placeholder="ชื่องานหรือคนรับผิดชอบ"></label>
+          <label class="filter-label">สถานะงาน<select id="task-filter"><option value="active">ยังไม่เสร็จ</option><option value="all">ทุกสถานะ</option><option value="done">เสร็จแล้ว</option><option value="late">เกินกำหนด</option></select></label>
         </div>
-        <p class="room-detail" id="room-status"></p>
-        <div class="actions"><a class="primary" href="#tasks"><span aria-hidden="true">☷</span> ดูรายการงาน</a>
-          <a class="secondary" href="#schedule"><span aria-hidden="true">▣</span> ดูปฏิทินกำหนดส่ง</a>
-        </div>
+        <ul id="task-list" class="ledger"></ul>
       </section>
-      <dl class="metrics" aria-label="สถิติงาน">
-        <div class="metric all"><dt>งานทั้งหมด</dt><dd><span id="metric-total">0</span><span class="metric-icon" aria-hidden="true">▣</span></dd></div>
-        <div class="metric active"><dt>กำลังดำเนินการ</dt><dd><span id="metric-active">0</span><span class="metric-icon" aria-hidden="true">⌁</span></dd></div>
-        <div class="metric late"><dt>งานเกินกำหนด</dt><dd><span id="metric-late">0</span><span class="metric-icon" aria-hidden="true">⚠</span></dd></div>
-        <div class="metric done"><dt>สำเร็จแล้ว</dt><dd><span id="metric-done">0</span><span class="metric-icon" aria-hidden="true">⊙</span></dd></div>
-      </dl>
-      <div class="layout">
-        <section class="panel" id="schedule">
-          <header class="section-head"><h2><span class="section-icon calendar-icon" aria-hidden="true">▣</span> ปฏิทิน Deadline</h2></header>
+      <div class="flow-detail">
+        <section class="panel" id="schedule" aria-labelledby="calendar-heading">
+          <header class="section-head"><h2 id="calendar-heading">ปฏิทินงาน</h2></header>
           <div class="calendar-nav"><button id="prev-month" aria-label="เดือนก่อนหน้า">‹</button><strong id="month" aria-live="polite"></strong><button id="next-month" aria-label="เดือนถัดไป">›</button></div>
           <div class="weekdays" aria-hidden="true"><span>อา</span><span>จ</span><span>อ</span><span>พ</span><span>พฤ</span><span>ศ</span><span>ส</span></div>
           <div class="calendar" id="calendar" aria-label="เลือกวัน"></div>
           <div class="agenda"><h3 id="agenda-date"></h3><ul id="agenda-list" class="ledger"></ul></div>
         </section>
-        <div class="flow-detail">
-          <section class="panel activity" id="upcoming"><header class="section-head"><h2><span class="section-icon answer-icon" aria-hidden="true">▢</span> งานใกล้ครบกำหนด</h2></header><ul id="upcoming-list" class="ledger"></ul></section>
-          <section class="panel" id="appointments"><header class="section-head"><h2>นัดหมายที่กำลังจะมาถึง</h2></header><ul id="appointment-list" class="ledger"></ul></section>
-          <section class="panel" id="tasks">
-            <header class="section-head"><div><h2><span class="section-icon task-icon" aria-hidden="true">☷</span> รายการงาน</h2><p>เรียงตามกำหนดส่ง</p></div>
-              <label class="filter-label">สถานะงาน<select id="task-filter"><option value="active">ยังไม่เสร็จ</option><option value="all">ทุกสถานะ</option><option value="done">เสร็จแล้ว</option><option value="late">เกินกำหนด</option></select></label>
-            </header>
-            <ul id="task-list" class="ledger"></ul>
-          </section>
-        </div>
+        <section class="panel" id="upcoming" aria-labelledby="upcoming-heading">
+          <header class="section-head"><h2 id="upcoming-heading">งานครบกำหนดใน 7 วัน</h2></header><ul id="upcoming-list" class="ledger"></ul>
+        </section>
+        <section class="panel" id="appointments" aria-labelledby="appointments-heading">
+          <header class="section-head"><h2 id="appointments-heading">นัดหมายที่กำลังจะมาถึง</h2></header><ul id="appointment-list" class="ledger"></ul>
+        </section>
       </div>
     </div>
-  </main>
+  </div>
+</main>
 <script type="module" src="/workspace.js"></script>
 </html>

@@ -4,14 +4,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LINE WEBHOOK · Agent</title>
 <style>
-  @font-face{font-family:Pixelify;src:url('/fonts/PixelifySans.ttf') format('truetype');font-display:swap}
   :root{color-scheme:dark;--bg:#0b0c0b;--panel:#141714;--line:#303830;--ink:#e5eae3;--muted:#a9b5a7;--accent:#b7f570}
   *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,sans-serif}
   main{max-width:1360px;margin:auto;padding:28px clamp(14px,4vw,48px)}
-  header,section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px;margin-bottom:14px}
-  header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;border-left:4px solid var(--accent);gap:12px}
-  h1{margin:0;color:var(--accent);font:700 clamp(1.3rem,3vw,2rem) Pixelify,ui-monospace,monospace;letter-spacing:.04em}
-  h2{font-size:1rem;margin:0 0 12px} nav{display:flex;gap:10px}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px;margin-bottom:14px}
+  h1{font-size:1rem;margin:0 0 12px} nav{display:flex;gap:10px}
   a,button{color:var(--accent)} a{padding:6px 8px} label{display:grid;gap:5px;font-weight:600;min-width:0}
   button,select,input,textarea{font:inherit;color:inherit;background:#101310;border:1px solid #3d493a;border-radius:4px;padding:8px;min-width:0}
   button{color:var(--accent);width:max-content;cursor:pointer} button:disabled{color:var(--muted);cursor:default;opacity:.7}
@@ -25,14 +22,13 @@
   @media(max-width:760px){.grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 <main>
-  <header><h1>LINE WEBHOOK · AGENT</h1><!-- page-nav:start --><!-- page-nav:end --></header>
   <section aria-label="ตรวจสถานะ Agent">
     <p class="muted" id="health" role="status">กำลังตรวจสถานะ</p>
     <label>ห้อง<select id="room" required></select></label>
     <p id="feedback" role="status"></p>
   </section>
     <section>
-      <h2>คิวและคำตอบ</h2>
+      <h1>คิวและคำตอบ</h1>
       <form id="draft" class="row"><label>ข้อความใน Log<select id="event" required></select></label><button>สร้างร่างจากข้อความ</button></form>
       <div class="table"><table><thead><tr><th>เวลา</th><th>AI</th><th>สถานะ</th><th>คำตอบ / หลักฐาน</th><th>จัดการ</th></tr></thead><tbody id="jobs"></tbody></table></div>
     </section>
@@ -103,6 +99,9 @@
       }
       row.append(element('td',displayTime(job.updatedAt)),element('td',providers[job.provider] ?? job.provider),
         element('td',(job.status==='reply_queued' && pendingSend) || statusNames[job.status] || job.status),element('td',answer),actions);
+      const trace=element('a','เส้นทางและแหล่งข้อมูล');
+      trace.href='/trace?'+new URLSearchParams({account:job.account,chat:job.chat,id:job.eventId});
+      actions.append(trace,element('small','เวลารวม '+Math.max(0,Math.round((job.updatedAt-job.createdAt)/1000))+' วินาที · รอบ '+job.attempts));
       return row;
     }));
   }

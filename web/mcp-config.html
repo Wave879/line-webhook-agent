@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ตั้งค่า MCP · LINE Webhook</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.55 system-ui,sans-serif}
+  [hidden]{display:none!important}
+  header p, .help{color:var(--dim);margin:.45rem 0 0}
+  .mcp-panel{max-width:1000px;background:var(--panel);border:1px solid var(--edge);padding:clamp(16px,3vw,28px)}
+  .mcp-info{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:12px;margin:0 0 24px}
+  .mcp-info div{min-width:0;padding:12px;background:var(--bg);border:1px solid var(--edge);border-radius:8px}
+  dt{color:var(--dim);font-size:.87rem}dd{margin:4px 0 0;font-weight:650}
+  h2{font-size:1.15rem;margin:0 0 6px}
+  .mcp-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;padding:0;border:0;margin:18px 0 4px}
+  .mcp-fields label{display:block;margin-bottom:5px;font-weight:600}
+  .mcp-fields code{display:block;color:var(--dim);font-size:.77rem;font-weight:400;overflow-wrap:anywhere}
+  .mcp-fields input{display:block;width:100%;padding:10px;background:var(--bg);color:var(--fg);
+    border:1px solid #4d5b5d;border-radius:6px;font:inherit;font-family:Consolas,monospace}
+  .mcp-fields input[readonly]{color:var(--dim)}
+  .mcp-fields small{display:block;overflow-wrap:anywhere;margin-top:4px;color:var(--dim)}
+  .mcp-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:20px}
+  .mcp-actions button{padding:9px 14px;border-radius:6px;border:1px solid var(--edge);font:inherit;
+    font-weight:600;cursor:pointer;background:var(--green);color:#17291a}
+  .mcp-actions button+button{background:var(--bg);color:var(--fg)}
+  .mcp-actions button:disabled{opacity:.55;cursor:default}
+  :focus-visible{outline:2px solid var(--green);outline-offset:2px}
+  .mcp-panel a{color:var(--green)}
+  #mcp-notice{margin:14px 0 0;color:var(--green)}
+  #mcp-notice[data-error="true"]{color:#ffb7ad}
+  @media(max-width:690px){.mcp-fields{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main>
+  <header>
+    <h1>ตั้งค่า MCP</h1>
+    <p>ตัวเชื่อม LINE Desktop สำหรับอ่านแชตและส่งข้อความจากเครื่องนี้</p>
+    <!-- page-nav:start --><!-- page-nav:end -->
+  </header>
+  <section class="mcp-panel" aria-labelledby="mcp-title">
+    <dl class="mcp-info">
+      <div><dt>รุ่น LINE Desktop MCP</dt><dd id="mcp-version">–</dd></div>
+      <div><dt>การเชื่อมต่อ</dt><dd id="mcp-transport">–</dd></div>
+      <div><dt>ตัวส่ง LINE</dt><dd id="mcp-sender">–</dd></div>
+      <div><dt>สถานะการตั้งค่า</dt><dd id="mcp-state">กำลังโหลด</dd></div>
+    </dl>
+    <h2 id="mcp-title">พาธของตัวเชื่อม</h2>
+    <p class="help" id="mcp-help">ระบุพาธเต็มบน Windows ค่าที่บันทึกจะใช้เมื่อเปิดตัวรัน LINE Agent ใหม่ทั้งชุด</p>
+    <form id="mcp-form" aria-describedby="mcp-help" hidden>
+      <fieldset class="mcp-fields">
+        <div><label for="LINE_MCP_DIR">โฟลเดอร์ LINE Desktop MCP<code>LINE_MCP_DIR</code></label>
+          <input id="LINE_MCP_DIR" name="LINE_MCP_DIR" required maxlength="2000"><small></small></div>
+        <div><label for="LINE_MCP_NODE">Node.js สำหรับเปิด MCP<code>LINE_MCP_NODE</code></label>
+          <input id="LINE_MCP_NODE" name="LINE_MCP_NODE" required maxlength="2000"><small></small></div>
+        <div><label for="LINE_MCP_PYTHON">Python สำหรับอ่านข้อมูล LINE<code>LINE_MCP_PYTHON</code></label>
+          <input id="LINE_MCP_PYTHON" name="LINE_MCP_PYTHON" required maxlength="2000"><small></small></div>
+        <div><label for="LINE_MCP_SQLITE3MC_DLL">SQLite3MC DLL สำหรับอ่านฐานข้อมูล<code>LINE_MCP_SQLITE3MC_DLL</code></label>
+          <input id="LINE_MCP_SQLITE3MC_DLL" name="LINE_MCP_SQLITE3MC_DLL" required maxlength="2000"><small></small></div>
+        <div><label for="LINE_MCP_CUA_DRIVER">CUA driver สำหรับควบคุมหน้าต่าง LINE<code>LINE_MCP_CUA_DRIVER</code></label>
+          <input id="LINE_MCP_CUA_DRIVER" name="LINE_MCP_CUA_DRIVER" maxlength="2000"><small></small></div>
+        <div><label for="LINE_MCP_AUTOHOTKEY">AutoHotkey สำหรับการควบคุมบน Windows (เสริม)<code>LINE_MCP_AUTOHOTKEY</code></label>
+          <input id="LINE_MCP_AUTOHOTKEY" name="LINE_MCP_AUTOHOTKEY" maxlength="2000"><small></small></div>
+      </fieldset>
+      <div class="mcp-actions" id="mcp-actions">
+        <button id="mcp-save">ตรวจพาธและบันทึก</button>
+        <button type="button" id="mcp-current">กรอกค่าที่กำลังใช้</button>
+      </div>
+    </form>
+    <p id="mcp-notice" role="status"></p>
+    <p class="help">ดูผลการอ่านแชตและคิวส่งได้ที่ <a href="/status">สถานะระบบ</a></p>
+  </section>
+</main>
+<script src="/mcp-config.js" defer></script>
+</html>

@@ -7,7 +7,8 @@ param(
   [Parameter(Mandatory)][string] $DataDir,
   [int] $Port,
   [switch] $EnableSender,
-  [switch] $NewMessagesOnly
+  [switch] $NewMessagesOnly,
+  [switch] $IgnoreSavedMcpConfig
 )
 
 & (Join-Path $PSScriptRoot 'scripts/run-line-agent.ps1') @PSBoundParameters

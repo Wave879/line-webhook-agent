@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LINE CENTER</title>
+<link rel="stylesheet" href="/center.css">
+<body data-page="@@PAGE@@">
+<main>
+  <header><h1 id="title">LINE CENTER</h1><p id="description"></p></header>
+  <form id="filters" class="center-filters" hidden>
+    <label>ห้อง LINE<select id="room" required></select></label>
+    <label id="search-label">ค้นหา<input id="search" type="search" placeholder="ข้อความ ชื่อไฟล์ หรือสมาชิก" maxlength="1000"></label>
+    <label id="from-label">ตั้งแต่เวลาไทย<input id="from" type="datetime-local"></label>
+    <label id="to-label">ถึงเวลาไทย<input id="to" type="datetime-local"></label>
+    <button type="submit">ค้นหา</button>
+  </form>
+  <p id="notice" role="status" aria-live="polite">กำลังโหลดข้อมูล…</p>
+  <div id="content"></div>
+  <p id="updated" class="center-muted"></p>
+</main>
+<script type="module" src="/center.js"></script>
+</body>
+</html>

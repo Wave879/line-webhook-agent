@@ -4,13 +4,14 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { desktopMcpVersion, readDesktopMcpPackage } from './mcp-config.mjs';
 
 const cacheDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' });
 
 async function withMcp(task) {
   const root = resolve(process.env.LINE_MCP_DIR ?? '.');
-  const info = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-  if (info.version !== '3.3.9') throw new Error('LINE_MCP_DIR must contain LINE Desktop MCP v3.3.9');
+  const info = await readDesktopMcpPackage(root);
+  if (info.version !== desktopMcpVersion) throw new Error(`LINE_MCP_DIR must contain LINE Desktop MCP v${desktopMcpVersion}`);
   const entry = join(root, 'src', 'server.js');
   const env = { ...process.env, LINE_MCP_EXTENSIONS: '1' };
   delete env.LINE_DESKTOP_BRIDGE_SECRET;

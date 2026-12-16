@@ -16,7 +16,7 @@ const outputSummary = job => ({
   createdAt: job.createdAt, updatedAt: job.updatedAt,
 });
 
-export function createAgentStore(db, { now = Date.now, allowSend = false, sendScope } = {}) {
+export function createAgentStore(db, { now = Date.now, allowSend = false, sendScope, center } = {}) {
   const canSend=(account,chat)=>allowSend&&(!sendScope||(account===sendScope.account&&chat===sendScope.chat));
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_policies (
@@ -169,6 +169,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         const token = randomUUID();
         query(`UPDATE agent_jobs SET status='processing',attempts=attempts+1,
           claimToken=?,leaseUntil=?,updatedAt=? WHERE seq=?`).run(token,time+420_000,time,candidate.seq);
+        center?.trace(candidate.account,candidate.chat,candidate.eventId,'group-assistant','running',{attempt:candidate.attempts+1,provider:candidate.provider});
         return byId.get(candidate.id);
       });
     },
@@ -177,9 +178,18 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         AND (eventTime,seq)<(?,?) AND answer IS NOT NULL
         ORDER BY eventTime DESC,seq DESC LIMIT 12`).all(job.room,job.seq,job.eventTime,job.seq).reverse();
       const documents = retrieve(job.room,job.input);
+      const wanted=terms(job.input);
+      const messages=center?.search({account:job.account,chat:job.chat,limit:100}) ?? [];
+      const historySources=messages.filter(row=>row.id!==job.eventId && !row.sender.own && row.time<=job.eventTime)
+        .map(row=>({row,score:[...terms(row.content.text??row.content.fileName??'')].filter(term=>wanted.has(term)).length}))
+        .filter(item=>item.score>0).sort((a,b)=>b.score-a.score).slice(0,3)
+        .map(({row})=>({id:row.id,title:'ข้อความ '+new Date(row.time).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'}),
+          text:(row.content.text??row.content.fileName??'').slice(0,900),eventId:row.id}));
+      center?.trace(job.account,job.chat,job.eventId,'knowledge-agent','completed',
+        {engine:'local-retrieval',sources:[...documents,...historySources].map(({id,title,eventId})=>({id,title,eventId})),searchedMessages:messages.length});
       const session = query('SELECT session FROM agent_sessions WHERE room=? AND provider=?').get(job.room,job.provider)?.session;
       const background = query('SELECT body FROM agent_room_context WHERE room=?').get(job.room)?.body;
-      return { history, documents, session, background, conversationKey: createHash('sha256').update(job.room).digest('hex') };
+      return { history, documents, messageReferences:historySources, session, background, conversationKey: createHash('sha256').update(job.room).digest('hex') };
     },
     background(account,chat) {
       return query('SELECT body FROM agent_room_context WHERE room=?').get(scope(account,chat))?.body ?? '';
@@ -220,6 +230,8 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
             result.details ? JSON.stringify(result.details) : null,now(),now(),job.id);
         if (result.session) query(`INSERT INTO agent_sessions VALUES (?,?,?)
           ON CONFLICT(room,provider) DO UPDATE SET session=excluded.session`).run(job.room,job.provider,result.session);
+        center?.trace(job.account,job.chat,job.eventId,'answer','completed',{provider:job.provider,citations:result.citations,tools:result.tools});
+        center?.trace(job.account,job.chat,job.eventId,'delivery',target);
         return true;
       });
     },
@@ -230,6 +242,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         WHERE id=? AND claimToken=? AND status='processing'`)
         .run(canRetry ? 'queued' : 'failed',code,time,time+(canRetry ? 2000*job.attempts : 0),
           details ? JSON.stringify(details) : null,Number(details?.retrySafe === true),job.id,job.claimToken);
+      center?.trace(job.account,job.chat,job.eventId,'answer',canRetry?'retrying':'failed',{code});
     },
     retry(id,account,chat,phase) {
       const key = scope(account,chat);
@@ -248,9 +261,14 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
       const key = scope(account,chat);
       const policy = policyFor(key);
       if (policy.mode === 'off') return false;
-      return query(`UPDATE agent_jobs SET status='reply_queued',updatedAt=?,readyAt=?
+      const changed=query(`UPDATE agent_jobs SET status='reply_queued',updatedAt=?,readyAt=?
         WHERE id=? AND room=? AND version=? AND status='draft' AND provider<>'demo'`)
         .run(now(),now(),id,key,policy.version).changes === 1;
+      if(changed){
+        const job=byId.get(id);
+        center?.trace(account,chat,job.eventId,'delivery','reply_queued',{approved:true});
+      }
+      return changed;
     },
     claimSend(isWatched) {
       if (!allowSend) return null;
@@ -274,6 +292,7 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
         query(`UPDATE agent_jobs SET status='sending',claimToken=?,leaseUntil=?,updatedAt=? WHERE id=?`)
           .run(token,now()+360_000,now(),next.id);
         const { id,account,chat,roomName,kind,answer } = next;
+        center?.trace(account,chat,next.eventId,'delivery','sending');
         return { id,account,chat,roomName,kind,answer,token };
       });
     },
@@ -285,14 +304,24 @@ export function createAgentStore(db, { now = Date.now, allowSend = false, sendSc
       const time = now();
       const sendCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/u.test(code) ? code : null;
       const retryable = status==='refused' && provenUnsent===true && sendCode!==null;
-      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,sendCode=?,retryable=?,claimToken=NULL,leaseUntil=NULL
+      const changed = query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=?,readyAt=?,sendCode=?,retryable=?,claimToken=NULL,leaseUntil=NULL
         WHERE id=? AND claimToken=? AND status='sending'`).run(...outcome,time,time+(outcome[0]==='reply_queued' ? 30_000 : 0),
           status==='recorded' ? null : sendCode,Number(retryable),id,token).changes === 1;
+      if(changed) {
+        const job=byId.get(id);
+        center?.trace(job.account,job.chat,job.eventId,'delivery',outcome[0],{code:sendCode});
+      }
+      return changed;
     },
     resolveSend(id,account,chat,recorded) {
       if (typeof recorded !== 'boolean') return false;
-      return query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=? WHERE id=? AND room=? AND status='send_unknown'`)
+      const changed=query(`UPDATE agent_jobs SET status=?,error=?,updatedAt=? WHERE id=? AND room=? AND status='send_unknown'`)
         .run(recorded ? 'sent' : 'send_failed',recorded ? null : 'operator-reviewed',now(),id,scope(account,chat)).changes === 1;
+      if(changed){
+        const job=byId.get(id);
+        center?.trace(account,chat,job.eventId,'delivery',recorded?'sent':'send_failed',{reviewed:true});
+      }
+      return changed;
     },
   };
 }

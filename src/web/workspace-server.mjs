@@ -1,17 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
-export function createWorkspaceServer(listBoards,readBoard) {
+export function workspaceAssets() {
   const asset=(file,type)=>[type,readFileSync(new URL(file,import.meta.url))];
-  const page=asset('../../web/workspace.html','text/html');
-  const assets=new Map([['/',page],['/workspace',page],
-    ['/workspace.css',asset('../../web/workspace.css','text/css')],
+  const assets=new Map([['/workspace.css',asset('../../web/workspace.css','text/css')],
     ['/workspace.js',asset('../../web/workspace.js','text/javascript')],
   ]);
   for(const alphabet of ['latin','thai']) for(const weight of [400,600,800]) {
     const path=`/fonts/Kanit-${alphabet}-${weight}.woff2`;
     assets.set(path,asset('../..'+path,'font/woff2'));
   }
+  return assets;
+}
+
+export function createWorkspaceServer(listBoards,readBoard,assets=workspaceAssets()) {
+  const page=readFileSync(new URL('../../web/workspace.html',import.meta.url));
   return createServer((request,response)=>{
     const send=(status,type,body)=>{
       response.writeHead(status,{
@@ -33,6 +36,7 @@ export function createWorkspaceServer(listBoards,readBoard) {
         return board?reply(200,board):reply(404,{error:'ไม่พบรายการงานที่เผยแพร่'});
       }
       if(url.pathname==='/favicon.ico'){ response.writeHead(204);return response.end(); }
+      if(url.pathname==='/' || url.pathname==='/workspace') return send(200,'text/html',page);
       const file=assets.get(url.pathname);
       return file?send(200,...file):reply(404,{error:'ไม่พบหน้า'});
     } catch {

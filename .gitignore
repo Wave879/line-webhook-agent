@@ -11,6 +11,8 @@ coverage/
 line-mcp-sticker-reader/
 line-desktop-rooms.json
 line-desktop-sender-aliases.json
+mcp-config.json
+mcp-config.json.*.tmp
 *.sqlite
 *.sqlite-*
 *.db

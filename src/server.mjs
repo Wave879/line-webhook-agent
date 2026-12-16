@@ -7,13 +7,15 @@ import { readDesktopImage } from './line/desktop-bridge.mjs';
 import { verifySticker } from './line/stickers.mjs';
 import { createSenderNames } from './line/senders.mjs';
 import { matchHistoryNames, parseExportedHistory } from './line/history-names.mjs';
+import { createMcpConfig, McpConfigError } from './line/mcp-config.mjs';
 import { createInbox } from './storage/inbox.mjs';
 import { validRoom } from './agent/agent-store.mjs';
 import { SecretaryError } from './agent/secretary.mjs';
 import { createProviders, startAgentWorker } from './agent/agent-providers.mjs';
 import { createGoogleDrive, DriveError } from './integrations/google-drive.mjs';
-import { createWorkspaceServer } from './web/workspace-server.mjs';
+import { createWorkspaceServer, workspaceAssets } from './web/workspace-server.mjs';
 import { readRuntimeEnv } from './runtime-env.mjs';
+import { createCenterApi } from './web/center-api.mjs';
 
 const webDirectory = new URL('../web/', import.meta.url);
 const readWebFile = file => readFileSync(new URL(file, webDirectory), 'utf8');
@@ -122,7 +124,7 @@ function mockPayload(sample) {
 export function createWebhookServer({
   secret, accessToken, desktopSecret, roomsFile, sendersFile, inboxFile, mode = 'mock', onEvent, loadImage = readDesktopImage,
   parseHistory = parseExportedHistory, profileGroupId, agentAllowSend = false, agentProviders, agentNow, secretaryOptions, driveOptions, workspacePublicUrl,
-  preview = false, desktopSince = 0, agentSendScope,
+  preview = false, desktopSince = 0, agentSendScope, mcpEnv = {},
 } = {}) {
   if (!['mock', 'line', 'line-profile'].includes(mode)) throw new Error('MODE must be mock, line, or line-profile');
   if (!Number.isSafeInteger(desktopSince)||desktopSince<0) throw new Error('LINE_DESKTOP_RECEIVE_AFTER must be an epoch millisecond timestamp');
@@ -144,19 +146,32 @@ export function createWebhookServer({
     ? '<p class="log-connection" data-state="preview"><strong>ข้อมูลจำลอง</strong> · หน้านี้ไม่ดึงข้อความจาก LINE จริง <a href="http://127.0.0.1:3034/">เปิด Webhook Log จริง</a></p>'
     : '<p id="log-connection" class="log-connection" role="status">กำลังตรวจการรับข้อมูลจาก LINE…</p>';
   const navigation = [
-    ['/','Webhook Log'], ['/chats','ตรวจแชตและกลุ่ม'], ['/workspace','Workspace'],
-    ['/secretary','เลขา'], ['/agent','คิว Agent'], ['/agent/settings','ตั้งค่า Agent'], ['/status','สถานะระบบ'],
+    ['/overview','ภาพรวม'], ['/','Webhook Log'], ['/library','คลังข้อมูลและไฟล์'], ['/members','สมาชิก'], ['/chats','แชตและสิทธิ์'],
+    ['/secretary','เลขา'], ['/agent','คิว Agent'], ['/agent/settings','ตั้งค่า Agent'],
+    ['/settings','ตั้งค่าระบบ'], ['/mcp/config','ตั้งค่า MCP'], ['/status','สถานะระบบ'], ['/architecture','แผนภาพระบบ'],
   ];
-  const withNavigation = (page,current) => page.replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/,() =>
-    '<link rel="stylesheet" href="/navigation.css"><nav class="shared-nav" aria-label="เมนูระบบ">'+
-    navigation.map(([path,label])=>`<a href="${path}" data-nav-path="${path}"${current===path?' aria-current="page"':''}>${label}</a>`).join('')+
-    '</nav><script src="/navigation.js"></script>');
+  const withNavigation = (page,current) => {
+    const links = navigation.map(([path,label])=>
+      `<a href="${path}" data-nav-path="${path}"${current===path?' aria-current="page"':''}>${label}</a>`).join('');
+    const sidebar = '<link rel="stylesheet" href="/navigation.css"><a class="admin-skip" href="#admin-main">ไปยังเนื้อหา</a>'+
+      '<div class="admin-sidebar"><div class="admin-brand"><span class="admin-mark" aria-hidden="true">L</span><div><strong>LINE CENTER</strong><span>หลังบ้าน</span></div></div>'+
+      '<button type="button" class="admin-menu" aria-expanded="false" aria-controls="admin-menu-links">เมนู</button>'+
+      '<nav id="admin-menu-links" class="shared-nav" aria-label="เมนูระบบ">'+links+'</nav></div><script src="/navigation.js"></script>';
+    return page.replace(/<!-- page-nav:start -->[\s\S]*?<!-- page-nav:end -->/,'')
+      .replace('<main>',sidebar+'<main id="admin-main" class="admin-main">');
+  };
+  const centerTabs = active => '<nav class="center-tabs" aria-label="มุมมอง LINE CENTER">'+
+    [['log','Webhook Log','/'],['work','งานและปฏิทิน','/?view=work']].map(([key,label,href])=>
+      `<a href="${href}" data-center-view="${key}"${active===key?' aria-current="page"':''}>${label}</a>`).join('')+'</nav>';
   const simulatorPage = demoPage?.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '');
   const desktopSimulatorPage = desktopPage ? withNavigation(simulatorPage,'/simulator') : simulatorPage;
   const homePage = desktopPage ? withNavigation(desktopPage.replace(/<!-- rooms:start -->[\s\S]*?<!-- rooms:end -->/, '')
+    .replaceAll('LINE WEBHOOK LOG','LINE CENTER')
+    .replace('</header>','</header>'+centerTabs('log'))
     .replace('<!-- log-connection -->',logStatus),'/') : simulatorPage;
   const chatsPage = desktopPage ? withNavigation(desktopPage.replace(/<!-- inbox:start -->[\s\S]*?<!-- inbox:end -->/, '')
-    .replace('<title>LINE WEBHOOK LOG</title>', '<title>ตรวจแชตและกลุ่ม | LINE WEBHOOK LOG</title>'),'/chats') : null;
+    .replace('<title>LINE WEBHOOK LOG</title>', '<title>ตรวจแชตและกลุ่ม | LINE WEBHOOK LOG</title>')
+    .replace(/<h1>[^<]*<\/h1>/u,'<h1>ตรวจแชตและกลุ่ม</h1>'),'/chats') : null;
   const pending = new Set();
   const processed = new Map();
   const senderNames = createSenderNames(mock && desktopSecret ? sendersFile : undefined);
@@ -169,6 +184,7 @@ export function createWebhookServer({
   const agent = inbox?.agent;
   const providers = agent ? agentProviders ?? createProviders() : null;
   const secretary = inbox?.secretary;
+  const mcpConfig = roomRegistry && createMcpConfig({ env: mcpEnv, inboxFile, allowSend: agentAllowSend });
   const publicOrigin=workspacePublicUrl?new URL(workspacePublicUrl):null;
   if(publicOrigin&&(!['http:','https:'].includes(publicOrigin.protocol)||publicOrigin.username||publicOrigin.password||
       publicOrigin.pathname!=='/'||publicOrigin.search||publicOrigin.hash)) throw Error('WORKSPACE_PUBLIC_URL must be an HTTP(S) origin');
@@ -177,13 +193,20 @@ export function createWebhookServer({
     const board=secretary.publicBoard(scoped);
     return board?.enabled?[{id:board.publicId,title:board.title,room:scoped}]:[];
   });
+  const workAssets=secretary?workspaceAssets():null;
   const publicWorkspace=secretary?createWorkspaceServer(
     ()=>publishedBoards().map(({id,title})=>({id,title})),
     id=>{
       const board=publishedBoards().find(row=>row.id===id);
       return board?{id:board.id,title:board.title,tasks:secretary.publicTasks(board.room),meetings:secretary.publicMeetings(board.room)}:null;
-    },
+    },workAssets,
   ):null;
+  const workPage=secretary?withNavigation(readWebFile('workspace.html')
+    .replace('<html lang="th">','<html lang="th" data-center="work" data-theme="dark">')
+    .replace(/<a class="skip"[\s\S]*?<main id="main">/,
+      '<main><header><h1>LINE CENTER</h1></header>'+centerTabs('work')+
+      '<div class="center-work-tools" id="main"><label class="board-picker" for="room">ห้อง LINE'+
+      '<select id="room" aria-label="ห้อง LINE" disabled></select></label></div>'),'/'):null;
   const drive = secretary ? createGoogleDrive(driveOptions) : null;
   const agentWorker = agent ? startAgentWorker(agent,providers,(account,chat) => inbox.count(account,chat),{ secretary }) : null;
   const readPage = (file,path) => withNavigation(readWebFile(file),path);
@@ -192,12 +215,37 @@ export function createWebhookServer({
   const secretaryPage = secretary ? readPage('./secretary.html','/secretary') : null;
   const secretaryScript = secretary ? readWebFile('secretary-ui.js') : null;
   const pageAssets = secretary ? new Map([
+    ['/overview',['text/html',readPage('./center.html','/overview').replaceAll('@@PAGE@@','overview')]],
+    ['/library',['text/html',readPage('./center.html','/library').replaceAll('@@PAGE@@','library')]],
+    ['/members',['text/html',readPage('./center.html','/members').replaceAll('@@PAGE@@','members')]],
+    ['/trace',['text/html',readPage('./center.html','/trace').replaceAll('@@PAGE@@','trace')]],
+    ['/settings',['text/html',readPage('./center.html','/settings').replaceAll('@@PAGE@@','settings')]],
+    ['/center.js',['text/javascript',readWebFile('center.js')]],
+    ['/center.css',['text/css',readWebFile('center.css')]],
+    ['/architecture',['text/html',readPage('./architecture.html','/architecture')]],
     ['/agent/settings',['text/html',readPage('./agent-settings.html','/agent/settings')]],
     ['/agent-settings.js',['text/javascript',readWebFile('agent-settings.js')]],
+    ['/mcp/config',['text/html',readPage('./mcp-config.html','/mcp/config')]],
+    ['/mcp-config.js',['text/javascript',readWebFile('mcp-config.js')]],
     ['/navigation.css',['text/css',readWebFile('navigation.css')]],
     ['/navigation.js',['text/javascript',readWebFile('navigation.js')]],
   ]) : null;
   let senderHeartbeat = null;
+  const readStatus=async()=>{
+    const {inventory,heartbeat,rooms}=roomRegistry.snapshot();
+    const watched=rooms.filter(room=>room.enabled&&room.account===inventory?.account);
+    return {
+      watch:{online:!!heartbeat&&Date.now()-Date.parse(heartbeat)<150_000,verified:!!inventory?.account&&!inventory.error,
+        checkedAt:inventory?.checkedAt??null,error:inventory?.error??null,lastPollAt:watched.map(room=>room.lastPollAt).filter(Boolean).sort().at(-1)??null,
+        pollErrors:watched.filter(room=>room.pollError).length,roomCount:watched.length},
+      agent:{...agentWorker.health(),openbotConfigured:providers.available.openbot,openbot:await providers.openbotHealth?.(),
+        lastOpenBot:agent.lastOpenBot(),knowledgeEngine:'local-retrieval',groupEngine:'configured-provider'},
+      sender:{enabled:agent.allowSend,online:!!senderHeartbeat&&Date.now()-senderHeartbeat<15_000,
+        heartbeat:senderHeartbeat,lastSentAt:agent.lastSentAt()},
+      queue:agent.status(),
+    };
+  };
+  const centerApi=secretary?createCenterApi({inbox,rooms:roomRegistry,names:senderNames,loadImage,status:readStatus,readJson,json}):null;
   const findRoom = (account,chat) => validRoom(account,chat)
     ? roomRegistry.snapshot().rooms.find(room => room.account === account && room.chatRef === chat) : undefined;
   const isWatched = (account,chat,name,kind) => {
@@ -215,7 +263,8 @@ export function createWebhookServer({
     const event = inbox.event(ref.get('account'), ref.get('chat'), ref.get('id'));
     if (event?.type !== 'image') throw new HttpError(404, 'ไม่พบรายการรูปภาพนี้');
     const key = JSON.stringify([event.accountId, event.chat.id, event.id]);
-    let image = imageCache.get(key);
+    const backup=inbox.center.file(event.accountId,event.chat.id,event.id);
+    let image = backup?.bytes ? {bytes:Buffer.from(backup.bytes),mimeType:backup.mime}:imageCache.get(key);
     if (!image) {
       if (!imageJobs.has(key)) {
         if (imageJobs.size >= 2) throw new HttpError(503, 'กำลังเปิดรูปอื่นอยู่ ลองใหม่อีกครั้ง');
@@ -229,6 +278,7 @@ export function createWebhookServer({
       if (!image?.bytes.length || !['image/png', 'image/jpeg'].includes(image.mimeType)) {
         throw new HttpError(404, 'ยังไม่มีรูปที่เปิดได้ในแคช LINE Desktop');
       }
+      inbox.center.saveFile(event,image.bytes,image.mimeType);
       if (image.bytes.length <= 3 * 1024 * 1024) {
         imageCache.set(key, image);
         if (imageCache.size > 8) imageCache.delete(imageCache.keys().next().value);
@@ -315,6 +365,41 @@ export function createWebhookServer({
       }
       if (method === 'GET' && url === '/health') return json(response, 200, { ok: true, mode });
       const path = url.split('?')[0];
+      const query = new URLSearchParams(url.split('?')[1]);
+      if (centerApi && await centerApi.handle(request,response,path,query)) return;
+      if (workPage && method === 'GET' && path === '/' && query.get('view') === 'work') {
+        response.writeHead(200, {'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-frame-options':'DENY'});
+        return response.end(workPage);
+      }
+      if (workPage && method === 'GET' && path === '/api/line-center/work') {
+        const account=query.get('account'), chat=query.get('chat');
+        if (!account&&!chat) {
+          const rooms=roomRegistry.snapshot().rooms.map(({account,chatRef,name,kind})=>({account,chat:chatRef,name,kind}));
+          return json(response,200,{rooms});
+        }
+        const room=findRoom(account,chat);
+        if (!room) throw new HttpError(404,'ไม่พบห้องในทะเบียน');
+        return json(response,200,{title:room.name,...secretary.workDashboard({account,chat,kind:room.kind})});
+      }
+      if (mcpConfig && ['/mcp/config','/api/mcp/config'].includes(path)) {
+        const localPeer = ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
+        const origin = request.headers.origin;
+        if (!localPeer || request.headers['sec-fetch-site'] === 'cross-site' ||
+            (origin && origin !== 'http://' + request.headers.host)) {
+          throw new HttpError(403,'เปิดหน้าตั้งค่า MCP จากเบราว์เซอร์บนเครื่องนี้');
+        }
+        if (path === '/api/mcp/config' && method === 'GET') {
+          return json(response, 200, await mcpConfig.status());
+        }
+        if (path === '/api/mcp/config' && method === 'POST') {
+          if (!mcpConfig.editable) throw new HttpError(409,'บันทึกค่าได้เมื่อหลังบ้านรันกับ LINE Desktop บน Windows');
+          if (origin !== 'http://' + request.headers.host ||
+              request.headers['content-type']?.split(';')[0] !== 'application/json') {
+            throw new HttpError(403,'บันทึกจากหน้าตั้งค่า MCP บนเครื่องนี้');
+          }
+          return json(response, 200, await mcpConfig.save(await readJson(request, undefined, undefined, 32 * 1024)));
+        }
+      }
       if (publicWorkspace&&method==='GET'&&path==='/workspace') {
         const local=publicWorkspace.address();
         const target=publicOrigin?.origin??(local?`http://127.0.0.1:${local.port}`:null);
@@ -335,6 +420,12 @@ export function createWebhookServer({
         const [type,body]=pageAssets.get(path);
         response.writeHead(200,{'content-type':type+'; charset=utf-8','cache-control':'no-store',
           'x-content-type-options':'nosniff','x-frame-options':'DENY'});
+        return response.end(body);
+      }
+      if (method==='GET'&&workAssets?.has(path)) {
+        const [type,body]=workAssets.get(path);
+        response.writeHead(200,{'content-type':type.startsWith('font/')?type:type+'; charset=utf-8',
+          'cache-control':'no-store','x-content-type-options':'nosniff'});
         return response.end(body);
       }
       if (secretary&&path==='/api/agent/settings'&&['GET','POST'].includes(method)) {
@@ -413,20 +504,7 @@ export function createWebhookServer({
         return response.end(statusPage);
       }
       if (agent && method === 'GET' && path === '/api/status') {
-        const { inventory, heartbeat, rooms } = roomRegistry.snapshot();
-        const watched = rooms.filter(room=>room.enabled && room.account===inventory?.account);
-        const now = Date.now();
-        return json(response,200,{
-          watch: { online:!!heartbeat && now-Date.parse(heartbeat)<150_000,
-            verified:!!inventory?.account&&!inventory?.error, checkedAt:inventory?.checkedAt ?? null,
-            lastPollAt:watched.map(room=>room.lastPollAt).filter(Boolean).sort().at(-1) ?? null,
-            pollErrors:watched.filter(room=>room.pollError).length, roomCount:watched.length },
-          agent: { ...agentWorker.health(), openbotConfigured:providers.available.openbot,
-            openbot:await providers.openbotHealth?.(), lastOpenBot:agent.lastOpenBot() },
-          sender: { enabled:agent.allowSend, online:!!senderHeartbeat && now-senderHeartbeat<15_000,
-            heartbeat:senderHeartbeat, lastSentAt:agent.lastSentAt() },
-          queue:agent.status(),
-        });
+        return json(response,200,await readStatus());
       }
       if (agent && path === '/api/agent/outbox' && method === 'POST') {
         const data = await readJson(request,desktopSecret,'x-desktop-signature');
@@ -689,7 +767,8 @@ export function createWebhookServer({
       }
       throw new HttpError(404, 'Not found');
     } catch (error) {
-      if (!(error instanceof HttpError) && !(error instanceof SecretaryError) && !(error instanceof DriveError)) console.error('Webhook request failed');
+      if (!(error instanceof HttpError) && !(error instanceof SecretaryError) &&
+          !(error instanceof DriveError) && !(error instanceof McpConfigError)) console.error('Webhook request failed');
       if (!response.headersSent && !response.destroyed) {
         json(response, error.status ?? 500, { error: error.status ? error.message : 'Internal server error' });
       }
@@ -697,7 +776,7 @@ export function createWebhookServer({
   });
   if (inbox) server.once('close', () => {
     publicWorkspace?.close();
-    if (agentWorker) void agentWorker.stop().then(() => inbox.close());
+    if (agentWorker) void Promise.all([agentWorker.stop(),centerApi.stop()]).then(() => inbox.close());
     else inbox.close();
   });
   server.publicWorkspace=publicWorkspace;
@@ -716,6 +795,7 @@ export function runServer() {
     roomsFile: process.env.LINE_DESKTOP_ROOMS_FILE,
     sendersFile: process.env.LINE_DESKTOP_SENDERS_FILE,
     inboxFile: process.env.LINE_DESKTOP_INBOX_FILE,
+    mcpEnv: process.env,
     profileGroupId: process.env.LINE_PROFILE_GROUP_ID,
     agentAllowSend: allowSend,agentSendScope,
     workspacePublicUrl: process.env.WORKSPACE_PUBLIC_URL,

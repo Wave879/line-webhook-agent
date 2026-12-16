@@ -7,17 +7,31 @@ param(
   [Parameter(Mandatory)][string] $DataDir,
   [int] $Port = 3034,
   [switch] $EnableSender,
-  [switch] $NewMessagesOnly
+  [switch] $NewMessagesOnly,
+  [switch] $IgnoreSavedMcpConfig
 )
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $nodeProgram = (Get-Command -Name $Node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$env:LINE_MCP_DIR = (Resolve-Path -LiteralPath $McpDir).Path
-$env:LINE_MCP_NODE = $nodeProgram
-$env:LINE_MCP_PYTHON = (Resolve-Path -LiteralPath $Python).Path
-$env:LINE_MCP_SQLITE3MC_DLL = (Resolve-Path -LiteralPath $SqliteDll).Path
-if ($CuaDriver) { $env:LINE_MCP_CUA_DRIVER = (Resolve-Path -LiteralPath $CuaDriver).Path }
+if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid port.' }
+if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) { throw "Port $Port is already in use." }
+$data = (New-Item -ItemType Directory -Force -Path $DataDir).FullName
+$mcpConfig = Join-Path $data 'mcp-config.json'
+if (!$IgnoreSavedMcpConfig -and (Test-Path -LiteralPath $mcpConfig -PathType Leaf)) {
+  $senderEnabled = $(if ($EnableSender) { '1' } else { '0' })
+  $savedConfig = & $nodeProgram (Join-Path $PSScriptRoot 'read-mcp-config.mjs') $mcpConfig $senderEnabled
+  if ($LASTEXITCODE -ne 0) { throw 'Saved MCP configuration is invalid. To start with the launcher settings, use -IgnoreSavedMcpConfig.' }
+  foreach ($setting in ($savedConfig | ConvertFrom-Json).PSObject.Properties) {
+    [Environment]::SetEnvironmentVariable($setting.Name, $setting.Value, 'Process')
+  }
+} else {
+  $env:LINE_MCP_DIR = (Resolve-Path -LiteralPath $McpDir).Path
+  $env:LINE_MCP_NODE = $nodeProgram
+  $env:LINE_MCP_PYTHON = (Resolve-Path -LiteralPath $Python).Path
+  $env:LINE_MCP_SQLITE3MC_DLL = (Resolve-Path -LiteralPath $SqliteDll).Path
+  if ($CuaDriver) { $env:LINE_MCP_CUA_DRIVER = (Resolve-Path -LiteralPath $CuaDriver).Path }
+}
 if ($EnableSender -and (-not $env:LINE_MCP_CUA_DRIVER -or -not (Test-Path -LiteralPath $env:LINE_MCP_CUA_DRIVER -PathType Leaf))) {
   throw 'EnableSender requires an existing CUA driver.'
 }
@@ -27,9 +41,6 @@ if ($EnableSender) {
     throw 'EnableSender requires LINE_AGENT_SEND_ROOM with one verified account and chat.'
   }
 }
-if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid port.' }
-if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue) { throw "Port $Port is already in use." }
-$data = (New-Item -ItemType Directory -Force -Path $DataDir).FullName
 $logs = (New-Item -ItemType Directory -Force -Path (Join-Path $data 'agent-runtime')).FullName
 $env:MODE = 'mock'
 $env:PORT = [string] $Port
